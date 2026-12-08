@@ -28,6 +28,7 @@ export default {
       if (url.pathname === '/api/signup' && req.method === 'POST') return await signup(req, env);
       if (url.pathname === '/confirm') return await confirm(url, env, ctx);
       if (url.pathname === '/unsub') return await unsub(url, env, req);
+      if (url.pathname === '/api/status') return await status(env);
     } catch (e) {
       console.error(e);
       // Étape et raison courte (sans secret) pour pouvoir diagnostiquer
@@ -187,6 +188,18 @@ async function sendForUser(env, u, token, today) {
   await env.DB.batch(scored.map((x) => env.DB.prepare('INSERT OR IGNORE INTO sent (user_id, offer_id, day) VALUES (?,?,?)').bind(u.id, x.o.id, today)));
   // On ne garde que 60 jours d'historique d'offres envoyées
   await env.DB.prepare("DELETE FROM sent WHERE user_id = ? AND day < date('now', '-60 days')").bind(u.id).run();
+}
+
+// ---------- État des sources (sans secret ; Adzuna non appelé pour ménager son quota)
+async function status(env) {
+  const out = { franceTravail: 'non configuré', adzuna: env.ADZUNA_APP_ID ? 'configuré' : 'non configuré', email: env.BREVO_KEY ? 'Brevo configuré' : 'Brevo non configuré' };
+  if (env.FT_CLIENT_ID) {
+    try {
+      const n = (await searchOffers(await ftToken(env), { metier: 'comptable', lieu: 'IDF', contrat: '' }, 7)).length;
+      out.franceTravail = `OK (${n} offres test)`;
+    } catch (e) { out.franceTravail = 'erreur : ' + String(e.message || e).slice(0, 120); }
+  }
+  return json(out);
 }
 
 // ---------- France Travail
