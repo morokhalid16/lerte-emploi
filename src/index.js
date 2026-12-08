@@ -252,7 +252,7 @@ function digest(u, offers) {
   }).join('');
   return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.dept ? ', département ' + esc(u.dept) : ''}) :</p>
     <table width="100%" cellspacing="0" cellpadding="0">${items}</table>
-    <p style="color:#6b7280;font-size:13px">Offres issues de France Travail et d'Adzuna. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
+    <p style="color:#6b7280;font-size:13px">Offres issues de ${[...new Set(offers.map((o) => o.source || 'France Travail'))].join(' et ')}. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
 }
 
 function mailLayout(body, token) {
