@@ -210,6 +210,15 @@ async function status(env) {
     try {
       const n = (await searchJooble(env, { metier: 'comptable', lieu: 'IDF', contrat: '' }, 7)).length;
       out.jooble = `OK (${n} offres test)`;
+      // Diagnostic temporaire : variantes de recherche
+      const v = {};
+      for (const [name, body] of Object.entries({ sansFiltre: { keywords: 'comptable' }, paris: { keywords: 'comptable', location: 'Paris' }, idfSansAccent: { keywords: 'comptable', location: 'Ile-de-France' }, idf: { keywords: 'comptable', location: 'Île-de-France' }, avecDate: { keywords: 'comptable', datecreatedfrom: new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10) } })) {
+        const r = await fetch('https://jooble.org/api/' + encodeURIComponent(String(env.JOOBLE_KEY).trim()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const t = await r.text();
+        let j = {}; try { j = JSON.parse(t); } catch {}
+        v[name] = r.status + ' total=' + j.totalCount + ' n=' + (j.jobs || []).length + (j.jobs?.[0] ? ' ex=' + j.jobs[0].title + ' / ' + j.jobs[0].location + ' / ' + j.jobs[0].updated + ' / type=' + j.jobs[0].type : ' ' + t.slice(0, 80));
+      }
+      out.joobleDiag = v;
     } catch (e) { out.jooble = 'erreur : ' + String(e.message || e).slice(0, 120); }
   }
   return json(out);
