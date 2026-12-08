@@ -31,17 +31,15 @@
 
   document.getElementById('f').addEventListener('submit', async function (e) {
     e.preventDefault();
-    var email = document.getElementById('email').value.trim(), metier = document.getElementById('metier').value.trim();
+    var email = document.getElementById('email').value.trim();
     if (!cvText) return show('Ajoutez votre CV en PDF.');
-    if (!document.getElementById('metier-box').classList.contains('hidden') && metier.length < 2) return show('Indiquez le métier recherché.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return show('Vérifiez votre adresse e-mail.');
     if (!document.getElementById('consent').checked) return show('Cochez la case pour accepter la politique de confidentialité.');
     go.disabled = true; go.textContent = 'Analyse du CV…';
     try {
-      var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, metier: metier, zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, consent: true }) });
+      var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, consent: true }) });
       var d = await r.json();
       show(d.message || d.error || 'Erreur', d.ok);
-      if (d.needMetier) { document.getElementById('metier-box').classList.remove('hidden'); document.getElementById('metier').focus(); }
       if (d.ok) document.getElementById('f').querySelectorAll('input,select,button').forEach(function (x) { x.disabled = true; });
     } catch (err) { show('Connexion impossible. Réessayez dans un instant.'); }
     go.textContent = 'Recevoir mes offres chaque matin'; if (!msg.classList.contains('ok')) go.disabled = false;

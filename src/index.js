@@ -13,7 +13,7 @@
 const SITE = 'https://emploi.pdfgratuit.com';
 const BRAND = 'Alerte Emploi';
 const EMB_MODEL = '@cf/baai/bge-m3';     // embeddings multilingues (français)
-const LLM_MODEL = '@cf/meta/llama-3.1-8b-instruct'; // lecture du métier dans le CV (une fois, à l'inscription)
+const LLM_MODELS = ['@cf/meta/llama-3.1-8b-instruct', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']; // métier lu dans le CV (à l'inscription) ; le 2e sert de secours
 const USERS_PER_RUN = 8;                 // limite de sous-requêtes du plan gratuit
 const OFFERS_PER_USER = 100;
 const CONTRATS = ['', 'CDI', 'CDD', 'MIS', 'STAGE', 'ALT'];
@@ -68,7 +68,7 @@ async function signup(req, env) {
   const b = await req.json().catch(() => ({}));
   const email = String(b.email || '').trim().toLowerCase();
   const cv = clean(b.cv, 12000);
-  let metier = clean(b.metier, 80);
+  let metier = '';
   const lieu = b.zone === 'IDF' ? 'IDF' : '';   // Île-de-France ou toute la France
   const dept = '';
   const contrat = CONTRATS.includes(b.contrat) ? b.contrat : '';
@@ -76,9 +76,9 @@ async function signup(req, env) {
   if (cv.length < 200) return json({ ok: false, error: "Nous n'avons pas pu lire assez de texte dans ce CV. Utilisez un PDF avec du texte (pas une photo scannée)." }, 400);
   if (b.consent !== true) return json({ ok: false, error: 'Merci d\'accepter la politique de confidentialité.' }, 400);
 
-  // Métier : déduit du CV si la personne ne l'a pas écrit
-  if (metier.length < 2) metier = await guessMetier(env, cv);
-  if (metier.length < 2) return json({ ok: false, needMetier: true, error: "Nous n'avons pas réussi à trouver votre métier dans le CV. Écrivez-le ci-dessous." }, 400);
+  // Métier : toujours déduit du CV
+  for (const model of LLM_MODELS) { metier = await guessMetier(env, cv, model); if (metier) break; }
+  if (!metier) return json({ ok: false, error: "Nous n'avons pas réussi à trouver le poste recherché dans votre CV. Ajoutez l'intitulé du poste en haut du CV (ex. « Comptable », « Développeur web ») puis réessayez." }, 400);
 
   // Empreinte du CV : seul ce vecteur est conservé, jamais le texte du CV.
   const [vec] = await embed(env, [`Métier recherché : ${metier}\n${cv}`]);
@@ -93,10 +93,10 @@ async function signup(req, env) {
   if (existing && existing.confirmed) return json({ ok: true, metier, message: `Votre profil a été mis à jour (métier : ${metier}). Vous continuerez à recevoir vos offres chaque matin.` });
   await sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
     <p>Bonjour,</p>
-    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Ce métier a été déduit de votre CV : s'il ne vous convient pas, réinscrivez-vous avec la même adresse en le précisant.</p>
+    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Ce métier a été déduit de votre CV : s'il ne vous convient pas, ajoutez l'intitulé du poste voulu en haut de votre CV et réinscrivez-vous avec la même adresse.</p>
     <p style="margin:24px 0"><a href="${SITE}/confirm?t=${token}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Confirmer mon inscription</a></p>
     <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token);
-  return json({ ok: true, metier, message: `${b.metier ? 'Métier' : 'Métier détecté'} : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
+  return json({ ok: true, metier, message: `Métier détecté : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
 }
 
 async function confirm(url, env) {
@@ -223,9 +223,9 @@ async function searchAdzuna(env, u, days) {
 }
 
 // ---------- IA : métier recherché lu dans le CV
-async function guessMetier(env, cv) {
+async function guessMetier(env, cv, model = LLM_MODELS[0]) {
   try {
-    const res = await env.AI.run(LLM_MODEL, {
+    const res = await env.AI.run(model, {
       messages: [
         { role: 'system', content: "Tu lis un CV et tu réponds uniquement par l'intitulé du poste que la personne recherche ou occupe, en français, en 2 à 5 mots, tel qu'on le taperait dans un moteur de recherche d'offres d'emploi (exemples : Développeur web, Assistante de direction, Cariste, Serveur, Comptable). Pas de phrase, pas de ponctuation, pas de guillemets." },
         { role: 'user', content: cv.slice(0, 4000) },
