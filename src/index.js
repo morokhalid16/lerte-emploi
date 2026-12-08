@@ -26,7 +26,7 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname === '/api/signup' && req.method === 'POST') return await signup(req, env);
-      if (url.pathname === '/confirm') return await confirm(url, env);
+      if (url.pathname === '/confirm') return await confirm(url, env, ctx);
       if (url.pathname === '/unsub') return await unsub(url, env, req);
     } catch (e) {
       console.error(e);
@@ -101,11 +101,26 @@ async function signup(req, env) {
   return json({ ok: true, metier, message: `Métier détecté : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
 }
 
-async function confirm(url, env) {
+async function confirm(url, env, ctx) {
   const t = url.searchParams.get('t') || '';
-  const r = await env.DB.prepare('UPDATE users SET confirmed = 1 WHERE token = ?').bind(t).run();
-  return page(r.meta.changes ? 'Inscription confirmée' : 'Lien invalide',
-    r.meta.changes ? '<p>C\'est confirmé ! Vous recevrez vos premières offres demain matin.</p>' : '<p>Ce lien n\'est plus valide. Il a peut-être déjà été utilisé, ou l\'inscription a été supprimée.</p>');
+  const u = await env.DB.prepare('SELECT * FROM users WHERE token = ?').bind(t).first();
+  if (!u) return page('Lien invalide', '<p>Ce lien n\'est plus valide. Il a peut-être déjà été utilisé, ou l\'inscription a été supprimée.</p>');
+  if (u.confirmed) return page('Inscription déjà confirmée', '<p>Votre inscription est déjà active : vous recevez vos offres chaque matin.</p>');
+  await env.DB.prepare('UPDATE users SET confirmed = 1 WHERE id = ?').bind(u.id).run();
+  // Premier envoi tout de suite, en arrière-plan (la page s'affiche sans attendre)
+  ctx.waitUntil(firstSend(env, { ...u, confirmed: 1 }));
+  return page('Inscription confirmée', '<p>C\'est confirmé ! Vos premières offres arrivent par e-mail <strong>dans quelques minutes</strong> (pensez à regarder dans les spams). Ensuite, vous les recevrez chaque matin.</p>');
+}
+
+async function firstSend(env, u) {
+  const today = new Date().toISOString().slice(0, 10);
+  try {
+    const token = env.FT_CLIENT_ID ? await ftToken(env) : null;
+    await sendForUser(env, u, token, today);
+  } catch (e) {
+    console.error('firstSend', u.id, e.message);
+  }
+  await env.DB.prepare('UPDATE users SET last_sent = ? WHERE id = ?').bind(today, u.id).run();
 }
 
 async function unsub(url, env, req) {
