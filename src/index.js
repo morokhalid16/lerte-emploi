@@ -30,7 +30,8 @@ export default {
       if (url.pathname === '/unsub') return await unsub(url, env, req);
     } catch (e) {
       console.error(e);
-      return json({ ok: false, error: 'Erreur du serveur. Réessayez dans quelques minutes.' }, 500);
+      // Étape et raison courte (sans secret) pour pouvoir diagnostiquer
+      return json({ ok: false, error: `Erreur du serveur (étape : ${e.step || 'inconnue'}). Réessayez dans quelques minutes.`, detail: String(e.message || e).slice(0, 220) }, 500);
     }
     return env.ASSETS.fetch(req);
   },
@@ -78,24 +79,25 @@ async function signup(req, env) {
 
   // Métier : toujours déduit du CV
   for (const model of LLM_MODELS) { metier = await guessMetier(env, cv, model); if (metier) break; }
+  if (!metier && lastAiError) return json({ ok: false, error: "Erreur du serveur (étape : IA, lecture du métier). Réessayez dans quelques minutes.", detail: lastAiError.slice(0, 220) }, 500);
   if (!metier) return json({ ok: false, error: "Nous n'avons pas réussi à trouver le poste recherché dans votre CV. Ajoutez l'intitulé du poste en haut du CV (ex. « Comptable », « Développeur web ») puis réessayez." }, 400);
 
   // Empreinte du CV : seul ce vecteur est conservé, jamais le texte du CV.
-  const [vec] = await embed(env, [`Métier recherché : ${metier}\n${cv}`]);
+  const [vec] = await step('IA (empreinte du CV)', () => embed(env, [`Métier recherché : ${metier}\n${cv}`]));
   const token = rand();
   const now = new Date().toISOString();
-  const existing = await env.DB.prepare('SELECT id, confirmed FROM users WHERE email = ?').bind(email).first();
+  const existing = await step('base de données', () => env.DB.prepare('SELECT id, confirmed FROM users WHERE email = ?').bind(email).first());
   if (existing) {
     await env.DB.prepare('UPDATE users SET metier=?, dept=?, lieu=?, contrat=?, vec=?, token=? WHERE id=?').bind(metier, dept || '', lieu, contrat, JSON.stringify(vec), token, existing.id).run();
   } else {
     await env.DB.prepare('INSERT INTO users (email, metier, dept, lieu, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?,?)').bind(email, metier, dept || '', lieu, contrat, JSON.stringify(vec), token, now).run();
   }
   if (existing && existing.confirmed) return json({ ok: true, metier, message: `Votre profil a été mis à jour (métier : ${metier}). Vous continuerez à recevoir vos offres chaque matin.` });
-  await sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
+  await step('envoi de l\'e-mail', () => sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
     <p>Bonjour,</p>
     <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Ce métier a été déduit de votre CV : s'il ne vous convient pas, ajoutez l'intitulé du poste voulu en haut de votre CV et réinscrivez-vous avec la même adresse.</p>
     <p style="margin:24px 0"><a href="${SITE}/confirm?t=${token}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Confirmer mon inscription</a></p>
-    <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token);
+    <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token));
   return json({ ok: true, metier, message: `Métier détecté : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
 }
 
@@ -223,6 +225,7 @@ async function searchAdzuna(env, u, days) {
 }
 
 // ---------- IA : métier recherché lu dans le CV
+let lastAiError = '';
 async function guessMetier(env, cv, model = LLM_MODELS[0]) {
   try {
     const res = await env.AI.run(model, {
@@ -236,7 +239,8 @@ async function guessMetier(env, cv, model = LLM_MODELS[0]) {
     const t = String(res.response || '').split('\n')[0].replace(/["«».:*]/g, '').replace(/^(intitulé|poste|métier)\s*:?\s*/i, '').trim();
     return t.length >= 2 && t.length <= 60 && t.split(/\s+/).length <= 7 ? t : '';
   } catch (e) {
-    console.error('guessMetier', e.message);
+    console.error('guessMetier', model, e.message);
+    lastAiError = e.message;
     return '';
   }
 }
@@ -300,6 +304,9 @@ function mailLayout(body, token) {
 }
 
 // ---------- Utilitaires
+async function step(name, fn) {
+  try { return await fn(); } catch (e) { e.step = name; throw e; }
+}
 const DEPTS = {'01':'Ain','02':'Aisne','03':'Allier','04':'Alpes-de-Haute-Provence','05':'Hautes-Alpes','06':'Alpes-Maritimes','07':'Ardèche','08':'Ardennes','09':'Ariège','10':'Aube','11':'Aude','12':'Aveyron','13':'Bouches-du-Rhône','14':'Calvados','15':'Cantal','16':'Charente','17':'Charente-Maritime','18':'Cher','19':'Corrèze','2A':'Corse-du-Sud','2B':'Haute-Corse','21':"Côte-d'Or",'22':"Côtes-d'Armor",'23':'Creuse','24':'Dordogne','25':'Doubs','26':'Drôme','27':'Eure','28':'Eure-et-Loir','29':'Finistère','30':'Gard','31':'Haute-Garonne','32':'Gers','33':'Gironde','34':'Hérault','35':'Ille-et-Vilaine','36':'Indre','37':'Indre-et-Loire','38':'Isère','39':'Jura','40':'Landes','41':'Loir-et-Cher','42':'Loire','43':'Haute-Loire','44':'Loire-Atlantique','45':'Loiret','46':'Lot','47':'Lot-et-Garonne','48':'Lozère','49':'Maine-et-Loire','50':'Manche','51':'Marne','52':'Haute-Marne','53':'Mayenne','54':'Meurthe-et-Moselle','55':'Meuse','56':'Morbihan','57':'Moselle','58':'Nièvre','59':'Nord','60':'Oise','61':'Orne','62':'Pas-de-Calais','63':'Puy-de-Dôme','64':'Pyrénées-Atlantiques','65':'Hautes-Pyrénées','66':'Pyrénées-Orientales','67':'Bas-Rhin','68':'Haut-Rhin','69':'Rhône','70':'Haute-Saône','71':'Saône-et-Loire','72':'Sarthe','73':'Savoie','74':'Haute-Savoie','75':'Paris','76':'Seine-Maritime','77':'Seine-et-Marne','78':'Yvelines','79':'Deux-Sèvres','80':'Somme','81':'Tarn','82':'Tarn-et-Garonne','83':'Var','84':'Vaucluse','85':'Vendée','86':'Vienne','87':'Haute-Vienne','88':'Vosges','89':'Yonne','90':'Territoire de Belfort','91':'Essonne','92':'Hauts-de-Seine','93':'Seine-Saint-Denis','94':'Val-de-Marne','95':"Val-d'Oise",'971':'Guadeloupe','972':'Martinique','973':'Guyane','974':'La Réunion','976':'Mayotte'};
 function toDept(s) {
   s = s.trim().toUpperCase().replace(/\s/g, '');

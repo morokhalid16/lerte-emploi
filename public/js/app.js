@@ -39,7 +39,7 @@
     try {
       var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, consent: true }) });
       var d = await r.json();
-      show(d.message || d.error || 'Erreur', d.ok);
+      show((d.message || d.error || 'Erreur') + (d.detail ? '\nDétail : ' + d.detail : ''), d.ok);
       if (d.ok) document.getElementById('f').querySelectorAll('input,select,button').forEach(function (x) { x.disabled = true; });
     } catch (err) { show('Connexion impossible. Réessayez dans un instant.'); }
     go.textContent = 'Recevoir mes offres chaque matin'; if (!msg.classList.contains('ok')) go.disabled = false;
