@@ -1,5 +1,5 @@
 // Alerte emploi : inscription (CV lu dans le navigateur), confirmation par e-mail,
-// envoi quotidien des 10 offres France Travail les plus proches du CV.
+// envoi quotidien des 10 offres les plus proches du CV (Adzuna, Jooble, sites carrières des entreprises).
 //
 // Liaisons (wrangler.jsonc) : DB (D1), AI (Workers AI), ASSETS (public/).
 // Secrets (Cloudflare → Worker → Settings → Variables and Secrets). Sources d'offres (au moins une) :
@@ -11,11 +11,14 @@
 //   BREVO_KEY                       (brevo.com → SMTP & API → clé API)
 //   SENDER_EMAIL                    (adresse expéditrice d'un domaine vérifié chez le prestataire)
 
+import { collect, searchLocal, BOARDS } from './collect.js';
+
+const COLLECT_CRON = '*/15 1-3 * * *';   // doit correspondre à wrangler.jsonc
 const SITE = 'https://emploi.pdfgratuit.com';
 const BRAND = 'Alerte Emploi';
 const EMB_MODEL = '@cf/baai/bge-m3';     // embeddings multilingues (français)
 const LLM_MODELS = ['@cf/meta/llama-3.1-8b-instruct', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']; // métier lu dans le CV (à l'inscription) ; le 2e sert de secours
-const USERS_PER_RUN = 8;                 // limite de sous-requêtes du plan gratuit
+const USERS_PER_RUN = 3;                 // limite de 50 sous-requêtes / requêtes D1 par exécution (plan gratuit)
 const OFFERS_PER_USER = 100;
 const CONTRATS = ['', 'CDI', 'CDD', 'MIS', 'STAGE', 'ALT'];
 const CONTRAT_LABEL = { CDI: 'CDI', CDD: 'CDD', MIS: 'Intérim', STAGE: 'Stage', ALT: 'Alternance' };
@@ -30,6 +33,8 @@ export default {
       if (url.pathname === '/confirm') return await confirm(url, env, ctx);
       if (url.pathname === '/unsub') return await unsub(url, env, req);
       if (url.pathname === '/api/status') return await status(env);
+      if (url.pathname === '/api/offres') return await apiOffres(url, env);
+      if (url.pathname === '/api/collect') return json(await collect(env));
     } catch (e) {
       console.error(e);
       // Étape et raison courte (sans secret) pour pouvoir diagnostiquer
@@ -39,7 +44,8 @@ export default {
   },
   async scheduled(event, env, ctx) {
     await schema(env);
-    await dailyRun(env);
+    if (event.cron === COLLECT_CRON) await collect(env);
+    else await dailyRun(env);
   },
 };
 
@@ -62,6 +68,8 @@ async function schema(env) {
       last_sent TEXT
     )`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, day TEXT NOT NULL, data TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, company TEXT, title TEXT, descr TEXT, loc TEXT, idf INTEGER, contract TEXT, url TEXT, posted TEXT, seen TEXT, norm TEXT)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS jobs_posted ON jobs (posted)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS sent (user_id INTEGER NOT NULL, offer_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, offer_id))`),
   ]);
   ready = true;
@@ -164,12 +172,13 @@ async function sendForUser(env, u, token, today) {
   const az = (who) => (env.ADZUNA_APP_ID ? cached(env, 'az', who, 3, () => searchAdzuna(env, who, 3)) : []);
   const jb = (who) => (env.JOOBLE_KEY ? cached(env, 'jb', who, 3, () => searchJooble(env, who, 3)) : []);
   const ft = (who, days) => (token ? cached(env, 'ft', who, days, () => searchOffers(token, who, days)) : []);
-  let [ftList, azList, jbList] = await Promise.all([ft(u, 1), az(u), jb(u)]);
+  const lo = (who) => searchLocal(env, who, 30).catch((e) => (console.error('local', e.message), []));
+  let [ftList, azList, jbList, loList] = await Promise.all([ft(u, 1), az(u), jb(u), lo(u)]);
   if (token && ftList.length < 10) ftList = await ft(u, 3);
-  let offers = dedupe([...ftList, ...azList, ...jbList]);
+  let offers = dedupe([...ftList, ...azList, ...jbList, ...loList]);
   if (offers.length < 5 && u.metier.split(/\s+/).length > 2) {
     const short = { ...u, metier: u.metier.split(/\s+/).slice(0, 2).join(' ') };
-    const more = await Promise.all([ft(short, 3), azList.length ? [] : az(short), jbList.length ? [] : jb(short)]);
+    const more = await Promise.all([ft(short, 3), azList.length ? [] : az(short), jbList.length ? [] : jb(short), loList.length ? [] : lo(short)]);
     offers = dedupe([...offers, ...more.flat()]);
   }
   if (CONTRAT_WORDS[u.contrat]) offers = offers.filter((o) => CONTRAT_WORDS[u.contrat].test(`${o.intitule} ${o.typeContratLibelle || ''} ${o.description || ''}`));
@@ -187,7 +196,7 @@ async function sendForUser(env, u, token, today) {
     return { o, s: cosine(cv, vecs[i]) + recency };
   }).sort((a, b) => b.s - a.s).slice(0, 10);
   await sendMail(env, u.email, `Vos ${scored.length} offres du jour – ${u.metier}`, digest(u, scored.map((x) => x.o)), u.token);
-  await env.DB.batch(scored.map((x) => env.DB.prepare('INSERT OR IGNORE INTO sent (user_id, offer_id, day) VALUES (?,?,?)').bind(u.id, x.o.id, today)));
+  await env.DB.prepare('INSERT OR IGNORE INTO sent (user_id, offer_id, day) SELECT ?1, value, ?2 FROM json_each(?3)').bind(u.id, today, JSON.stringify(scored.map((x) => x.o.id))).run();
   // On ne garde que 60 jours d'historique d'offres envoyées
   await env.DB.prepare("DELETE FROM sent WHERE user_id = ? AND day < date('now', '-60 days')").bind(u.id).run();
 }
@@ -212,7 +221,26 @@ async function status(env) {
       out.jooble = `OK (${n} offres test)`;
     } catch (e) { out.jooble = 'erreur : ' + String(e.message || e).slice(0, 120); }
   }
+  const c = await env.DB.prepare("SELECT COUNT(*) n, SUM(idf) idf FROM jobs").first();
+  const st = await env.DB.prepare('SELECT data FROM cache WHERE k = ?').bind('collect').first();
+  const cs = st ? JSON.parse(st.data) : null;
+  out.sitesCarrieres = `${c.n} offres en base (${c.idf || 0} en Île-de-France), ${BOARDS.length} entreprises suivies` + (cs ? ` ; collecte du ${cs.day} : ${cs.done ? 'terminée' : `en cours (${cs.i}/${BOARDS.length})`}${cs.errors?.length ? ', erreurs : ' + cs.errors.join(' ; ') : ''}` : '');
   return json(out);
+}
+
+// ---------- API publique des offres collectées : /api/offres?q=comptable&zone=IDF&contrat=CDI&jours=30
+async function apiOffres(url, env) {
+  const p = url.searchParams;
+  const q = (p.get('q') || '').slice(0, 80);
+  if (!q.trim()) return json({ ok: false, error: 'Paramètre q obligatoire (ex. ?q=comptable&zone=IDF)' }, 400);
+  const contrat = CONTRATS.includes(p.get('contrat')) ? p.get('contrat') : '';
+  const jours = Math.min(30, Math.max(1, parseInt(p.get('jours'), 10) || 30));
+  const limit = Math.min(100, Math.max(1, parseInt(p.get('limit'), 10) || 50));
+  let list = await searchLocal(env, { metier: q, lieu: p.get('zone') === 'IDF' ? 'IDF' : '', contrat }, jours, limit);
+  if (CONTRAT_WORDS[contrat]) list = list.filter((o) => CONTRAT_WORDS[contrat].test(`${o.intitule} ${o.typeContratLibelle} ${o.description}`));
+  return new Response(JSON.stringify({ ok: true, total: list.length, offres: list.map((o) => ({ id: o.id, titre: o.intitule, entreprise: o.entreprise.nom, lieu: o.lieuTravail.libelle, contrat: o.typeContratLibelle, publiee: o.dateCreation, url: o.url })) }), {
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=600' },
+  });
 }
 
 // ---------- France Travail

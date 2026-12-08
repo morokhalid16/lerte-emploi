@@ -18,3 +18,13 @@ Les tables de la base sont créées automatiquement au premier appel.
 - 8 inscrits par passage, un passage toutes les 10 minutes de 6 h à 9 h (Paris, hiver) : environ 140 inscrits par jour.
   Au-delà : Workers Paid (5 $/mois) et augmenter USERS_PER_RUN dans src/index.js.
 - Brevo gratuit : 300 e-mails par jour.
+
+## Offres des sites carrières (API maison)
+
+`src/collect.js` lit chaque nuit (cron `*/15 1-3 * * *`) les flux publics des outils de recrutement
+d'une cinquantaine d'entreprises (liste `BOARDS`) et les stocke dans la table D1 `jobs`.
+Pour ajouter une entreprise : ajouter `['sr'|'gh'|'lv'|'rc', 'identifiant']` à `BOARDS`.
+
+- `GET /api/offres?q=vendeur&zone=IDF&contrat=CDI&jours=30` : recherche JSON dans ces offres.
+- `GET /api/collect` : avance la collecte du jour (sans effet une fois terminée).
+- `GET /api/status` : état des sources.

@@ -8,7 +8,8 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "alerte-emploi", "database_id": "1db718d7-8edc-4521-a3ad-7464fec4b8b3" }
   ],
-  // Toutes les 10 minutes entre 5 h et 7 h 50 UTC (6 h-8 h 50 à Paris l'hiver) : 8 inscrits par passage.
-  "triggers": { "crons": ["*/10 5-7 * * *"] },
+  // 1) Collecte des sites carrières : toutes les 15 min entre 1 h et 3 h 45 UTC (doit correspondre à COLLECT_CRON).
+  // 2) Envoi : toutes les 5 min entre 4 h et 7 h 55 UTC (5 h-8 h 55 à Paris l'hiver), 3 inscrits par passage (≈ 140 / jour).
+  "triggers": { "crons": ["*/15 1-3 * * *", "*/5 4-7 * * *"] },
   "vars": { }
 }
