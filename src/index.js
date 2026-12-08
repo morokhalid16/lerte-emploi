@@ -69,13 +69,12 @@ async function signup(req, env) {
   const email = String(b.email || '').trim().toLowerCase();
   const cv = clean(b.cv, 12000);
   let metier = clean(b.metier, 80);
-  const lieu = clean(b.lieu, 5);
-  const dept = toDept(lieu);
+  const lieu = b.zone === 'IDF' ? 'IDF' : '';   // Île-de-France ou toute la France
+  const dept = '';
   const contrat = CONTRATS.includes(b.contrat) ? b.contrat : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) return json({ ok: false, error: 'Adresse e-mail invalide.' }, 400);
   if (cv.length < 200) return json({ ok: false, error: "Nous n'avons pas pu lire assez de texte dans ce CV. Utilisez un PDF avec du texte (pas une photo scannée)." }, 400);
   if (b.consent !== true) return json({ ok: false, error: 'Merci d\'accepter la politique de confidentialité.' }, 400);
-  if (b.lieu && dept === null) return json({ ok: false, error: 'Code postal ou département non reconnu (ex. 93 ou 75011).' }, 400);
 
   // Métier : déduit du CV si la personne ne l'a pas écrit
   if (metier.length < 2) metier = await guessMetier(env, cv);
@@ -188,7 +187,8 @@ async function ftToken(env) {
 
 async function searchOffers(token, u, days) {
   const q = new URLSearchParams({ motsCles: u.metier.replace(/[^\p{L}\p{N} '-]/gu, ' ').trim().split(/\s+/).slice(0, 4).join(','), publieeDepuis: String(days), range: '0-149', sort: '1' });
-  if (u.dept) q.set('departement', u.dept);
+  if (u.lieu === 'IDF') q.set('region', '11');   // code INSEE de l'Île-de-France
+  else if (u.dept) q.set('departement', u.dept);
   if (u.contrat === 'ALT') q.set('natureContrat', 'E2,FS');
   else if (u.contrat === 'STAGE') q.set('motsCles', q.get('motsCles') + ',stage');
   else if (u.contrat) q.set('typeContrat', u.contrat);
@@ -201,7 +201,7 @@ async function searchOffers(token, u, days) {
 // ---------- Adzuna (offres normalisées au format France Travail)
 async function searchAdzuna(env, u, days) {
   const q = new URLSearchParams({ app_id: env.ADZUNA_APP_ID, app_key: env.ADZUNA_APP_KEY, what: u.metier, results_per_page: '50', max_days_old: String(days), sort_by: 'date', 'content-type': 'application/json' });
-  if (u.lieu && /^\d{5}$/.test(u.lieu)) { q.set('where', u.lieu); q.set('distance', '20'); }
+  if (u.lieu === 'IDF') q.set('where', 'Ile-de-France');
   else if (u.dept) q.set('where', DEPTS[u.dept] || u.dept);
   if (u.contrat === 'CDI') q.set('permanent', '1');
   if (u.contrat === 'CDD' || u.contrat === 'MIS') q.set('contract', '1');
@@ -286,7 +286,7 @@ function digest(u, offers) {
       <a href="${link}" style="font-size:16px;font-weight:600;color:#1d4ed8;text-decoration:none">${esc(o.intitule || 'Offre')}</a>
       <div style="color:#6b7280;font-size:13px;margin-top:4px">${meta}</div></td></tr>`;
   }).join('');
-  return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.dept ? ', département ' + esc(u.dept) : ''}${u.contrat ? ', ' + CONTRAT_LABEL[u.contrat] : ''}) :</p>
+  return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.lieu === 'IDF' ? ', Île-de-France' : ', toute la France'}${u.contrat ? ', ' + CONTRAT_LABEL[u.contrat] : ''}) :</p>
     <table width="100%" cellspacing="0" cellpadding="0">${items}</table>
     <p style="color:#6b7280;font-size:13px">Offres issues de ${[...new Set(offers.map((o) => o.source || 'France Travail'))].join(' et ')}. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
 }

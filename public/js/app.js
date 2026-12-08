@@ -38,7 +38,7 @@
     if (!document.getElementById('consent').checked) return show('Cochez la case pour accepter la politique de confidentialité.');
     go.disabled = true; go.textContent = 'Analyse du CV…';
     try {
-      var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, metier: metier, lieu: document.getElementById('lieu').value.trim(), contrat: document.getElementById('contrat').value, cv: cvText, consent: true }) });
+      var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, metier: metier, zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, consent: true }) });
       var d = await r.json();
       show(d.message || d.error || 'Erreur', d.ok);
       if (d.needMetier) { document.getElementById('metier-box').classList.remove('hidden'); document.getElementById('metier').focus(); }

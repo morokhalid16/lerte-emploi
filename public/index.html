@@ -21,8 +21,8 @@
       <input type="file" id="cv" accept="application/pdf">
       <span id="drop-txt">📄 Cliquez ou déposez votre CV ici</span>
     </div>
-    <label for="lieu">2. Où ? <small>(code postal ou département, vide = toute la France)</small></label>
-    <input type="text" id="lieu" placeholder="ex. 93 ou 75011" maxlength="5" inputmode="numeric">
+    <label for="zone">2. Où ?</label>
+    <select id="zone"><option value="IDF">Île-de-France uniquement</option><option value="">Toute la France</option></select>
     <label for="contrat">3. Type de contrat</label>
     <select id="contrat"><option value="">Tous</option><option value="CDI">CDI</option><option value="CDD">CDD</option><option value="MIS">Intérim</option><option value="STAGE">Stage</option><option value="ALT">Alternance</option></select>
     <label for="email">4. Votre e-mail</label>
