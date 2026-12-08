@@ -278,26 +278,35 @@ function cosine(a, b) {
 }
 
 // ---------- E-mails (Brevo)
+// Brevo d'abord ; si Brevo refuse (quota, panne…), MailerSend prend le relais.
 async function sendMail(env, to, subject, html, token) {
   const unsub = `${SITE}/unsub?t=${token}`;
-  let r;
   const msKey = env.MAILERSEND_KEY || env.MAILSENDER_KEY || env.MAILERSEND_API_KEY || env.MAILERSEND_TOKEN;
-  if (!msKey && !env.BREVO_KEY) throw new Error('Aucune clé d\'envoi trouvée : ajoutez le secret MAILERSEND_KEY dans Cloudflare (Settings → Variables and Secrets).');
   if (!env.SENDER_EMAIL) throw new Error('Secret SENDER_EMAIL manquant dans Cloudflare.');
-  if (msKey) {
-    r = await fetch('https://api.mailersend.com/v1/email', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + msKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: { email: env.SENDER_EMAIL, name: BRAND }, to: [{ email: to }], subject, html }),   // en-têtes personnalisés interdits sur l'offre gratuite MailerSend ; le lien de désinscription est dans le corps
-    });
-  } else {
-    r = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: { 'api-key': env.BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ sender: { name: BRAND, email: env.SENDER_EMAIL }, to: [{ email: to }], subject, htmlContent: html, headers: { 'List-Unsubscribe': `<${unsub}>` } }),
-    });
+  const providers = [];
+  if (env.BREVO_KEY) providers.push(['Brevo', () => fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': env.BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ sender: { name: BRAND, email: env.SENDER_EMAIL }, to: [{ email: to }], subject, htmlContent: html, headers: { 'List-Unsubscribe': `<${unsub}>` } }),
+  })]);
+  if (msKey) providers.push(['MailerSend', () => fetch('https://api.mailersend.com/v1/email', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + msKey, 'Content-Type': 'application/json' },
+    // en-têtes personnalisés interdits sur l'offre gratuite MailerSend ; le lien de désinscription est dans le corps
+    body: JSON.stringify({ from: { email: env.SENDER_EMAIL, name: BRAND }, to: [{ email: to }], subject, html }),
+  })]);
+  if (!providers.length) throw new Error("Aucune clé d'envoi trouvée : ajoutez le secret BREVO_KEY (ou MAILERSEND_KEY) dans Cloudflare.");
+  const errors = [];
+  for (const [name, send] of providers) {
+    try {
+      const r = await send();
+      if (r.ok) return name;
+      errors.push(`${name} ${r.status} ${(await r.text()).slice(0, 150)}`);
+    } catch (e) {
+      errors.push(`${name} ${e.message}`);
+    }
   }
-  if (!r.ok) throw new Error('E-mail ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  throw new Error('E-mail : ' + errors.join(' | '));
 }
 
 function digest(u, offers) {
