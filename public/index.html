@@ -12,7 +12,7 @@
 <header class="top"><a href="/" class="logo">Alerte <span>Emploi</span></a></header>
 <section class="hero">
   <h1>Chaque matin, les 10 offres d'emploi qui collent à votre CV</h1>
-  <p>Envoyez votre CV une fois. Nous comparons les nouvelles offres des sites d'emploi (via Adzuna) à votre profil et vous envoyons les plus pertinentes par e-mail. Gratuit, sans compte.</p>
+  <p>Envoyez votre CV une fois : nous en déduisons le métier que vous cherchez, comparons les nouvelles offres des sites d'emploi (via Adzuna) à votre profil et vous envoyons les plus pertinentes par e-mail. Gratuit, sans compte.</p>
 </section>
 <main class="box">
   <form id="f" novalidate>
@@ -21,14 +21,14 @@
       <input type="file" id="cv" accept="application/pdf">
       <span id="drop-txt">📄 Cliquez ou déposez votre CV ici</span>
     </div>
-    <label for="metier">2. Métier recherché</label>
-    <input type="text" id="metier" placeholder="ex. Assistant administratif, Développeur web, Cariste…" maxlength="80" required>
-    <label for="lieu">3. Où ? <small>(code postal ou département, vide = toute la France)</small></label>
+    <label for="lieu">2. Où ? <small>(code postal ou département, vide = toute la France)</small></label>
     <input type="text" id="lieu" placeholder="ex. 93 ou 75011" maxlength="5" inputmode="numeric">
-    <label for="contrat">4. Type de contrat</label>
-    <select id="contrat"><option value="">Tous</option><option value="CDI">CDI</option><option value="CDD">CDD</option><option value="MIS">Intérim</option></select>
-    <label for="email">5. Votre e-mail</label>
+    <label for="contrat">3. Type de contrat</label>
+    <select id="contrat"><option value="">Tous</option><option value="CDI">CDI</option><option value="CDD">CDD</option><option value="MIS">Intérim</option><option value="STAGE">Stage</option><option value="ALT">Alternance</option></select>
+    <label for="email">4. Votre e-mail</label>
     <input type="email" id="email" placeholder="vous@exemple.fr" maxlength="120" required autocomplete="email">
+    <div id="metier-box" class="hidden"><label for="metier">Métier recherché</label>
+    <input type="text" id="metier" placeholder="ex. Assistant administratif, Développeur web, Cariste…" maxlength="80"></div>
     <label class="check"><input type="checkbox" id="consent"> <span>J'accepte que mon CV soit analysé pour m'envoyer des offres, selon la <a href="/confidentialite.html" target="_blank">politique de confidentialité</a>. Le fichier et le texte du CV ne sont pas conservés.</span></label>
     <button class="btn" id="go" type="submit">Recevoir mes offres chaque matin</button>
     <div id="msg" class="msg hidden" role="status"></div>

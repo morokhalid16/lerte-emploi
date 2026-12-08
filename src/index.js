@@ -13,9 +13,12 @@
 const SITE = 'https://emploi.pdfgratuit.com';
 const BRAND = 'Alerte Emploi';
 const EMB_MODEL = '@cf/baai/bge-m3';     // embeddings multilingues (français)
+const LLM_MODEL = '@cf/meta/llama-3.1-8b-instruct'; // lecture du métier dans le CV (une fois, à l'inscription)
 const USERS_PER_RUN = 8;                 // limite de sous-requêtes du plan gratuit
 const OFFERS_PER_USER = 100;
-const CONTRATS = ['', 'CDI', 'CDD', 'MIS'];
+const CONTRATS = ['', 'CDI', 'CDD', 'MIS', 'STAGE', 'ALT'];
+const CONTRAT_LABEL = { CDI: 'CDI', CDD: 'CDD', MIS: 'Intérim', STAGE: 'Stage', ALT: 'Alternance' };
+const CONTRAT_WORDS = { STAGE: /\bstag(e|iaire)s?\b/i, ALT: /altern|apprenti|contrat (de )?pro/i };
 
 export default {
   async fetch(req, env, ctx) {
@@ -64,16 +67,19 @@ async function schema(env) {
 async function signup(req, env) {
   const b = await req.json().catch(() => ({}));
   const email = String(b.email || '').trim().toLowerCase();
-  const metier = clean(b.metier, 80);
   const cv = clean(b.cv, 12000);
+  let metier = clean(b.metier, 80);
   const lieu = clean(b.lieu, 5);
   const dept = toDept(lieu);
   const contrat = CONTRATS.includes(b.contrat) ? b.contrat : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) return json({ ok: false, error: 'Adresse e-mail invalide.' }, 400);
-  if (metier.length < 2) return json({ ok: false, error: 'Indiquez le métier recherché.' }, 400);
   if (cv.length < 200) return json({ ok: false, error: "Nous n'avons pas pu lire assez de texte dans ce CV. Utilisez un PDF avec du texte (pas une photo scannée)." }, 400);
   if (b.consent !== true) return json({ ok: false, error: 'Merci d\'accepter la politique de confidentialité.' }, 400);
   if (b.lieu && dept === null) return json({ ok: false, error: 'Code postal ou département non reconnu (ex. 93 ou 75011).' }, 400);
+
+  // Métier : déduit du CV si la personne ne l'a pas écrit
+  if (metier.length < 2) metier = await guessMetier(env, cv);
+  if (metier.length < 2) return json({ ok: false, needMetier: true, error: "Nous n'avons pas réussi à trouver votre métier dans le CV. Écrivez-le ci-dessous." }, 400);
 
   // Empreinte du CV : seul ce vecteur est conservé, jamais le texte du CV.
   const [vec] = await embed(env, [`Métier recherché : ${metier}\n${cv}`]);
@@ -85,13 +91,13 @@ async function signup(req, env) {
   } else {
     await env.DB.prepare('INSERT INTO users (email, metier, dept, lieu, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?,?)').bind(email, metier, dept || '', lieu, contrat, JSON.stringify(vec), token, now).run();
   }
-  if (existing && existing.confirmed) return json({ ok: true, message: 'Votre profil a été mis à jour. Vous continuerez à recevoir vos offres chaque matin.' });
+  if (existing && existing.confirmed) return json({ ok: true, metier, message: `Votre profil a été mis à jour (métier : ${metier}). Vous continuerez à recevoir vos offres chaque matin.` });
   await sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
     <p>Bonjour,</p>
-    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>.</p>
+    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Ce métier a été déduit de votre CV : s'il ne vous convient pas, réinscrivez-vous avec la même adresse en le précisant.</p>
     <p style="margin:24px 0"><a href="${SITE}/confirm?t=${token}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Confirmer mon inscription</a></p>
     <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token);
-  return json({ ok: true, message: 'Presque fini ! Ouvrez l\'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».' });
+  return json({ ok: true, metier, message: `${b.metier ? 'Métier' : 'Métier détecté'} : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
 }
 
 async function confirm(url, env) {
@@ -143,6 +149,13 @@ async function sendForUser(env, u, token, today) {
   };
   let offers = await find(1);
   if (offers.length < 10) offers = await find(3);
+  if (offers.length < 10 && u.metier.split(/\s+/).length > 2) {
+    const short = { ...u, metier: u.metier.split(/\s+/).slice(0, 2).join(' ') };
+    const more = await Promise.all([token ? searchOffers(token, short, 3) : [], env.ADZUNA_APP_ID ? searchAdzuna(env, short, 3) : []]);
+    const ids = new Set(offers.map((o) => o.id));
+    offers = offers.concat(more.flat().filter((o) => !ids.has(o.id)));
+  }
+  if (CONTRAT_WORDS[u.contrat]) offers = offers.filter((o) => CONTRAT_WORDS[u.contrat].test(`${o.intitule} ${o.typeContratLibelle || ''} ${o.description || ''}`));
   if (!offers.length) return;
   const { results: done } = await env.DB.prepare('SELECT offer_id FROM sent WHERE user_id = ?').bind(u.id).all();
   const seen = new Set(done.map((d) => d.offer_id));
@@ -176,7 +189,9 @@ async function ftToken(env) {
 async function searchOffers(token, u, days) {
   const q = new URLSearchParams({ motsCles: u.metier.replace(/[^\p{L}\p{N} '-]/gu, ' ').trim().split(/\s+/).slice(0, 4).join(','), publieeDepuis: String(days), range: '0-149', sort: '1' });
   if (u.dept) q.set('departement', u.dept);
-  if (u.contrat) q.set('typeContrat', u.contrat);
+  if (u.contrat === 'ALT') q.set('natureContrat', 'E2,FS');
+  else if (u.contrat === 'STAGE') q.set('motsCles', q.get('motsCles') + ',stage');
+  else if (u.contrat) q.set('typeContrat', u.contrat);
   const r = await fetch('https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search?' + q, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } });
   if (r.status === 204) return [];
   if (!r.ok) throw new Error('France Travail search ' + r.status);
@@ -190,6 +205,8 @@ async function searchAdzuna(env, u, days) {
   else if (u.dept) q.set('where', DEPTS[u.dept] || u.dept);
   if (u.contrat === 'CDI') q.set('permanent', '1');
   if (u.contrat === 'CDD' || u.contrat === 'MIS') q.set('contract', '1');
+  if (u.contrat === 'STAGE') q.set('what_or', 'stage stagiaire');
+  if (u.contrat === 'ALT') q.set('what_or', 'alternance apprentissage apprenti alternant');
   const r = await fetch('https://api.adzuna.com/v1/api/jobs/fr/search/1?' + q);
   if (!r.ok) throw new Error('Adzuna ' + r.status);
   return ((await r.json()).results || []).map((a) => ({
@@ -203,6 +220,25 @@ async function searchAdzuna(env, u, days) {
     typeContratLibelle: a.contract_type === 'permanent' ? 'CDI' : a.contract_type === 'contract' ? 'CDD / mission' : '',
     source: 'Adzuna',
   }));
+}
+
+// ---------- IA : métier recherché lu dans le CV
+async function guessMetier(env, cv) {
+  try {
+    const res = await env.AI.run(LLM_MODEL, {
+      messages: [
+        { role: 'system', content: "Tu lis un CV et tu réponds uniquement par l'intitulé du poste que la personne recherche ou occupe, en français, en 2 à 5 mots, tel qu'on le taperait dans un moteur de recherche d'offres d'emploi (exemples : Développeur web, Assistante de direction, Cariste, Serveur, Comptable). Pas de phrase, pas de ponctuation, pas de guillemets." },
+        { role: 'user', content: cv.slice(0, 4000) },
+      ],
+      max_tokens: 20,
+      temperature: 0,
+    });
+    const t = String(res.response || '').split('\n')[0].replace(/["«».:*]/g, '').replace(/^(intitulé|poste|métier)\s*:?\s*/i, '').trim();
+    return t.length >= 2 && t.length <= 60 && t.split(/\s+/).length <= 7 ? t : '';
+  } catch (e) {
+    console.error('guessMetier', e.message);
+    return '';
+  }
 }
 
 // ---------- IA (embeddings)
@@ -250,7 +286,7 @@ function digest(u, offers) {
       <a href="${link}" style="font-size:16px;font-weight:600;color:#1d4ed8;text-decoration:none">${esc(o.intitule || 'Offre')}</a>
       <div style="color:#6b7280;font-size:13px;margin-top:4px">${meta}</div></td></tr>`;
   }).join('');
-  return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.dept ? ', département ' + esc(u.dept) : ''}) :</p>
+  return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.dept ? ', département ' + esc(u.dept) : ''}${u.contrat ? ', ' + CONTRAT_LABEL[u.contrat] : ''}) :</p>
     <table width="100%" cellspacing="0" cellpadding="0">${items}</table>
     <p style="color:#6b7280;font-size:13px">Offres issues de ${[...new Set(offers.map((o) => o.source || 'France Travail'))].join(' et ')}. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
 }
@@ -287,4 +323,4 @@ function page(title, body) {
   <body><header class="top"><a href="/" class="logo">${BRAND}</a></header><main class="box"><h1>${title}</h1>${body}<p><a href="/">Retour à l'accueil</a></p></main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
-export { toDept, cosine, searchAdzuna };
+export { toDept, cosine, searchAdzuna, guessMetier };
