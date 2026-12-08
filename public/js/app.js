@@ -29,19 +29,48 @@
     } catch (e) { txt.textContent = '📄 Cliquez ou déposez votre CV ici'; show('Impossible de lire ce PDF. Essayez un autre fichier.'); }
   }
 
-  document.getElementById('f').addEventListener('submit', async function (e) {
-    e.preventDefault();
+  var check = document.getElementById('check'), metierIn = document.getElementById('metier'), okBtn = document.getElementById('ok');
+  var form = document.getElementById('f');
+  function lock(on) { form.querySelectorAll('input,select,button').forEach(function (x) { if (!check.contains(x)) x.disabled = on; }); }
+  function valid() {
     var email = document.getElementById('email').value.trim();
-    if (!cvText) return show('Ajoutez votre CV en PDF.');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return show('Vérifiez votre adresse e-mail.');
-    if (!document.getElementById('consent').checked) return show('Cochez la case pour accepter la politique de confidentialité.');
-    go.disabled = true; go.textContent = 'Analyse du CV…';
+    if (!cvText) { show('Ajoutez votre CV en PDF.'); return null; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { show('Vérifiez votre adresse e-mail.'); return null; }
+    if (!document.getElementById('consent').checked) { show('Cochez la case pour accepter la politique de confidentialité.'); return null; }
+    return email;
+  }
+
+  // Étape 1 : l'IA lit le poste dans le CV, la personne le valide ou le corrige
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    if (!valid()) return;
+    msg.className = 'msg hidden';
+    go.disabled = true; go.textContent = 'Lecture du poste dans votre CV…';
     try {
-      var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, consent: true }) });
+      var r = await fetch('/api/metier', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cv: cvText }) });
+      var d = await r.json();
+      if (!d.ok) { show((d.error || 'Erreur') + (d.detail ? '\nDétail : ' + d.detail : '')); go.disabled = false; go.textContent = 'Recevoir mes offres chaque matin'; return; }
+      metierIn.value = d.metier || '';
+      document.getElementById('check-q').textContent = d.metier ? 'Est-ce bien le poste que vous recherchez ?' : 'Quel poste recherchez-vous ?';
+      okBtn.textContent = d.metier ? "Oui, c'est ça : valider" : 'Valider';
+      lock(true); go.classList.add('hidden'); check.classList.remove('hidden');
+      metierIn.focus(); if (d.metier) metierIn.select();
+    } catch (err) { show('Connexion impossible. Réessayez dans un instant.'); go.disabled = false; go.textContent = 'Recevoir mes offres chaque matin'; }
+  });
+  metierIn.addEventListener('input', function () { okBtn.textContent = 'Valider ce poste'; });
+  metierIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); okBtn.click(); } });
+
+  // Étape 2 : inscription avec le poste validé
+  okBtn.addEventListener('click', async function () {
+    var metier = metierIn.value.trim();
+    if (metier.length < 2) { show('Indiquez le poste recherché (ex. Comptable, Vendeur).'); metierIn.focus(); return; }
+    okBtn.disabled = true; metierIn.disabled = true; okBtn.textContent = 'Inscription…';
+    try {
+      var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: valid(), zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, metier: metier, consent: true }) });
       var d = await r.json();
       show((d.message || d.error || 'Erreur') + (d.detail ? '\nDétail : ' + d.detail : ''), d.ok);
-      if (d.ok) document.getElementById('f').querySelectorAll('input,select,button').forEach(function (x) { x.disabled = true; });
+      if (d.ok) { check.classList.add('hidden'); return; }
     } catch (err) { show('Connexion impossible. Réessayez dans un instant.'); }
-    go.textContent = 'Recevoir mes offres chaque matin'; if (!msg.classList.contains('ok')) go.disabled = false;
+    okBtn.disabled = false; metierIn.disabled = false; okBtn.textContent = 'Valider';
   });
 })();

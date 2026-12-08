@@ -12,7 +12,7 @@
 <header class="top"><a href="/" class="logo">Alerte <span>Emploi</span></a></header>
 <section class="hero">
   <h1>Chaque matin, les 10 offres d'emploi qui collent à votre CV</h1>
-  <p>Envoyez votre CV une fois : nous en déduisons le métier que vous cherchez, comparons les nouvelles offres des sites d'emploi (via Adzuna) à votre profil et vous envoyons les plus pertinentes par e-mail. Gratuit, sans compte.</p>
+  <p>Envoyez votre CV une fois : nous en déduisons le métier que vous cherchez, comparons les nouvelles offres (sites d'emploi et sites carrières des entreprises) à votre profil et vous envoyons les plus pertinentes par e-mail. Gratuit, sans compte.</p>
 </section>
 <main class="box">
   <form id="f" novalidate>
@@ -29,6 +29,12 @@
     <input type="email" id="email" placeholder="vous@exemple.fr" maxlength="120" required autocomplete="email">
     <label class="check"><input type="checkbox" id="consent"> <span>J'accepte que mon CV soit analysé pour m'envoyer des offres, selon la <a href="/confidentialite.html" target="_blank">politique de confidentialité</a>. Le fichier et le texte du CV ne sont pas conservés.</span></label>
     <button class="btn" id="go" type="submit">Recevoir mes offres chaque matin</button>
+    <div id="check" class="metier hidden">
+      <label for="metier" id="check-q">Est-ce bien le poste que vous recherchez ?</label>
+      <input type="text" id="metier" maxlength="60" placeholder="ex. Comptable, Vendeur, Développeur web">
+      <small>Lu dans votre CV. Corrigez-le si besoin : c'est avec cet intitulé que nous cherchons vos offres.</small>
+      <div class="row"><button class="btn" id="ok" type="button">Oui, c'est ça : valider</button></div>
+    </div>
     <div id="msg" class="msg hidden" role="status"></div>
   </form>
 </main>

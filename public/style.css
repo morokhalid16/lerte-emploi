@@ -28,3 +28,9 @@ input[type=text],input[type=email],select{width:100%;padding:11px 12px;border:1p
 footer{text-align:center;color:#6b7280;font-size:.9rem;padding:30px 20px}
 footer a{color:#6b7280;margin:0 8px}
 .hidden{display:none}
+.metier{margin-top:18px;padding:16px;border:2px solid #93c5fd;border-radius:12px;background:#eff6ff}
+.metier label{margin-top:0}
+.metier small{display:block;color:#4b5563;margin-top:6px}
+.metier input{font-size:1.1rem;font-weight:600}
+.metier .btn{margin-top:14px;background:#16a34a}
+.metier.hidden{display:none}

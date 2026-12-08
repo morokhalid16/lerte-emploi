@@ -29,6 +29,7 @@ export default {
     await schema(env);
     const url = new URL(req.url);
     try {
+      if (url.pathname === '/api/metier' && req.method === 'POST') return await detectMetier(req, env);
       if (url.pathname === '/api/signup' && req.method === 'POST') return await signup(req, env);
       if (url.pathname === '/confirm') return await confirm(url, env, ctx);
       if (url.pathname === '/unsub') return await unsub(url, env, req);
@@ -75,7 +76,19 @@ async function schema(env) {
   ready = true;
 }
 
-// ---------- Inscription
+// ---------- Étape 1 : poste lu dans le CV, proposé à la personne qui le valide ou le corrige
+const checkMetier = (m) => { m = clean(m, 60).replace(/[<>"]/g, ''); return /\p{L}{2,}/u.test(m) ? m : ''; };
+async function detectMetier(req, env) {
+  const b = await req.json().catch(() => ({}));
+  const cv = clean(b.cv, 12000);
+  if (cv.length < 200) return json({ ok: false, error: "Nous n'avons pas pu lire assez de texte dans ce CV. Utilisez un PDF avec du texte (pas une photo scannée)." }, 400);
+  let metier = '';
+  for (const model of LLM_MODELS) { metier = await guessMetier(env, cv, model); if (metier) break; }
+  if (!metier && lastAiError) return json({ ok: false, error: 'Erreur du serveur (étape : IA, lecture du métier). Réessayez dans quelques minutes.', detail: lastAiError.slice(0, 220) }, 500);
+  return json({ ok: true, metier });   // vide si rien trouvé : la personne le saisit
+}
+
+// ---------- Étape 2 : inscription avec le poste validé
 async function signup(req, env) {
   const b = await req.json().catch(() => ({}));
   const email = String(b.email || '').trim().toLowerCase();
@@ -88,8 +101,10 @@ async function signup(req, env) {
   if (cv.length < 200) return json({ ok: false, error: "Nous n'avons pas pu lire assez de texte dans ce CV. Utilisez un PDF avec du texte (pas une photo scannée)." }, 400);
   if (b.consent !== true) return json({ ok: false, error: 'Merci d\'accepter la politique de confidentialité.' }, 400);
 
-  // Métier : toujours déduit du CV
-  for (const model of LLM_MODELS) { metier = await guessMetier(env, cv, model); if (metier) break; }
+  // Métier : celui validé (ou corrigé) par la personne ; à défaut, déduit du CV
+  metier = checkMetier(b.metier);
+  if (!metier && b.metier) return json({ ok: false, error: 'Indiquez un intitulé de poste valide (ex. « Comptable », « Vendeur »).' }, 400);
+  if (!metier) for (const model of LLM_MODELS) { metier = await guessMetier(env, cv, model); if (metier) break; }
   if (!metier && lastAiError) return json({ ok: false, error: "Erreur du serveur (étape : IA, lecture du métier). Réessayez dans quelques minutes.", detail: lastAiError.slice(0, 220) }, 500);
   if (!metier) return json({ ok: false, error: "Nous n'avons pas réussi à trouver le poste recherché dans votre CV. Ajoutez l'intitulé du poste en haut du CV (ex. « Comptable », « Développeur web ») puis réessayez." }, 400);
 
@@ -106,10 +121,10 @@ async function signup(req, env) {
   if (existing && existing.confirmed) return json({ ok: true, metier, message: `Votre profil a été mis à jour (métier : ${metier}). Vous continuerez à recevoir vos offres chaque matin.` });
   await step('envoi de l\'e-mail', () => sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
     <p>Bonjour,</p>
-    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Ce métier a été déduit de votre CV : s'il ne vous convient pas, ajoutez l'intitulé du poste voulu en haut de votre CV et réinscrivez-vous avec la même adresse.</p>
+    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Pour changer de poste plus tard, réinscrivez-vous simplement avec la même adresse.</p>
     <p style="margin:24px 0"><a href="${SITE}/confirm?t=${token}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Confirmer mon inscription</a></p>
     <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token));
-  return json({ ok: true, metier, message: `Métier détecté : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
+  return json({ ok: true, metier, message: `Poste : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
 }
 
 async function confirm(url, env, ctx) {

@@ -9,14 +9,18 @@ export const BOARDS = [
   ['sr', 'accor'], ['sr', 'lapeyre'], ['sr', 'boulanger'], ['sr', 'kiabi'], ['sr', 'ubisoft2'], ['sr', 'primark'],
   ['sr', 'sixt'], ['sr', 'galerieslafayette'], ['sr', 'believe'], ['sr', 'jobteaser'], ['sr', 'lvmh'], ['sr', 'gameloft'],
   ['sr', 'bricomarche'], ['sr', 'ecovadis'], ['sr', 'lafourchette'], ['sr', 'intermarche'], ['sr', 'darty'],
+  // ESN, conseil, audit et finance
+  ['sr', 'scalian'], ['sr', 'talan'], ['sr', 'mazars'], ['sr', 'sia'], ['sr', 'altersolutions'], ['sr', 'octotechnology'], ['sr', 'meilleurtaux'],
   // Greenhouse
   ['gh', 'datadog'], ['gh', 'mirakl'], ['gh', 'algolia'], ['gh', 'deliveroo'], ['gh', 'shifttechnology'], ['gh', 'ivalua'],
   ['gh', 'dataiku'], ['gh', 'platformsh'], ['gh', 'thefork'], ['gh', 'sumup'], ['gh', 'airbnb'], ['gh', 'stripe'],
   // Lever
   ['lv', 'theodo'], ['lv', 'pigment'], ['lv', 'scaleway'], ['lv', 'swile'], ['lv', 'heetch'], ['lv', 'brevo'],
   ['lv', 'vestiairecollective'], ['lv', 'contentsquare'], ['lv', 'agicap'], ['lv', 'blablacar'], ['lv', 'didomi'], ['lv', 'veepee'],
+  ['lv', 'ippon'], ['lv', 'sfeir'], ['lv', 'margo-group'], ['lv', 'younited'],
+  ['gh', 'artefact'],
   // Recruitee
-  ['rc', 'matera'], ['rc', 'pretamanger'],
+  ['rc', 'matera'], ['rc', 'pretamanger'], ['rc', 'ibanfirst'], ['rc', 'bunq'],
 ];
 
 const STEPS_PER_RUN = 15;   // appels HTTP + requêtes D1 restent sous la limite de 50 par exécution
