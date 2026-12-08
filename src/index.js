@@ -59,6 +59,7 @@ async function schema(env) {
       created TEXT NOT NULL,
       last_sent TEXT
     )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, day TEXT NOT NULL, data TEXT NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS sent (user_id INTEGER NOT NULL, offer_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, offer_id))`),
   ]);
   ready = true;
@@ -140,6 +141,7 @@ async function dailyRun(env) {
   const today = new Date().toISOString().slice(0, 10);
   // Nettoyage : inscriptions non confirmées depuis plus de 7 jours
   await env.DB.prepare("DELETE FROM users WHERE confirmed = 0 AND created < datetime('now', '-7 days')").run();
+  await env.DB.prepare('DELETE FROM cache WHERE day < ?').bind(today).run();
   const { results: users } = await env.DB.prepare('SELECT * FROM users WHERE confirmed = 1 AND (last_sent IS NULL OR last_sent < ?) ORDER BY id LIMIT ?').bind(today, USERS_PER_RUN).all();
   if (!users.length) return;
   const token = env.FT_CLIENT_ID ? await ftToken(env) : null;
@@ -155,21 +157,17 @@ async function dailyRun(env) {
 }
 
 async function sendForUser(env, u, token, today) {
-  const find = async (days) => {
-    const lists = await Promise.all([
-      token ? searchOffers(token, u, days) : [],
-      env.ADZUNA_APP_ID ? searchAdzuna(env, u, days) : [],
-    ]);
-    const seenKey = new Set();
-    return lists.flat().filter((o) => { const k = (o.intitule + '|' + (o.entreprise?.nom || '')).toLowerCase(); if (seenKey.has(k)) return false; seenKey.add(k); return true; });
-  };
-  let offers = await find(1);
-  if (offers.length < 10) offers = await find(3);
-  if (offers.length < 10 && u.metier.split(/\s+/).length > 2) {
+  // Une recherche par profil (métier + zone + contrat) et par jour, partagée entre inscrits via le cache D1.
+  const dedupe = (list) => { const k = new Set(); return list.filter((o) => { const x = (o.intitule + '|' + (o.entreprise?.nom || '')).toLowerCase(); if (k.has(x)) return false; k.add(x); return true; }); };
+  const az = (who) => (env.ADZUNA_APP_ID ? cached(env, 'az', who, 3, () => searchAdzuna(env, who, 3)) : []);
+  const ft = (who, days) => (token ? cached(env, 'ft', who, days, () => searchOffers(token, who, days)) : []);
+  let [ftList, azList] = await Promise.all([ft(u, 1), az(u)]);
+  if (ftList.length < 10) ftList = await ft(u, 3);
+  let offers = dedupe([...ftList, ...azList]);
+  if (offers.length < 5 && u.metier.split(/\s+/).length > 2) {
     const short = { ...u, metier: u.metier.split(/\s+/).slice(0, 2).join(' ') };
-    const more = await Promise.all([token ? searchOffers(token, short, 3) : [], env.ADZUNA_APP_ID ? searchAdzuna(env, short, 3) : []]);
-    const ids = new Set(offers.map((o) => o.id));
-    offers = offers.concat(more.flat().filter((o) => !ids.has(o.id)));
+    const more = await Promise.all([ft(short, 3), azList.length ? [] : az(short)]);
+    offers = dedupe([...offers, ...more.flat()]);
   }
   if (CONTRAT_WORDS[u.contrat]) offers = offers.filter((o) => CONTRAT_WORDS[u.contrat].test(`${o.intitule} ${o.typeContratLibelle || ''} ${o.description || ''}`));
   if (!offers.length) return;
@@ -213,6 +211,30 @@ async function searchOffers(token, u, days) {
   if (r.status === 204) return [];
   if (!r.ok) throw new Error('France Travail search ' + r.status);
   return (await r.json()).resultats || [];
+}
+
+// ---------- Cache des recherches (1 jour) et pause d'une source bloquée
+async function cached(env, src, u, days, fn) {
+  const day = new Date().toISOString().slice(0, 10);
+  const key = [src, u.metier.toLowerCase().trim(), u.lieu || '', u.dept || '', u.contrat || '', days].join('|');
+  const hit = await env.DB.prepare('SELECT data FROM cache WHERE k = ? AND day = ?').bind(key, day).first();
+  if (hit) return JSON.parse(hit.data);
+  const blocked = await env.DB.prepare('SELECT 1 FROM cache WHERE k = ? AND day = ?').bind('blocked|' + src, day).first();
+  if (blocked) return [];
+  let list;
+  try {
+    list = await fn();
+  } catch (e) {
+    if (/ 429/.test(e.message)) {   // quota dépassé : on n'insiste pas avant demain
+      await env.DB.prepare('INSERT OR REPLACE INTO cache (k, day, data) VALUES (?,?,?)').bind('blocked|' + src, day, '[]').run();
+      console.error(src, 'quota dépassé, pause jusqu\'à demain');
+      return [];
+    }
+    throw e;
+  }
+  list = list.map((o) => ({ ...o, description: (o.description || '').slice(0, 1500) }));
+  await env.DB.prepare('INSERT OR REPLACE INTO cache (k, day, data) VALUES (?,?,?)').bind(key, day, JSON.stringify(list)).run();
+  return list;
 }
 
 // ---------- Adzuna (offres normalisées au format France Travail)
