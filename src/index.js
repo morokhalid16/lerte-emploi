@@ -273,7 +273,7 @@ async function sendMail(env, to, subject, html, token) {
     r = await fetch('https://api.mailersend.com/v1/email', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + msKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: { email: env.SENDER_EMAIL, name: BRAND }, to: [{ email: to }], subject, html, headers: [{ name: 'List-Unsubscribe', value: `<${unsub}>` }] }),
+      body: JSON.stringify({ from: { email: env.SENDER_EMAIL, name: BRAND }, to: [{ email: to }], subject, html }),   // en-têtes personnalisés interdits sur l'offre gratuite MailerSend ; le lien de désinscription est dans le corps
     });
   } else {
     r = await fetch('https://api.brevo.com/v3/smtp/email', {
