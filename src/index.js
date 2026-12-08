@@ -266,10 +266,13 @@ function cosine(a, b) {
 async function sendMail(env, to, subject, html, token) {
   const unsub = `${SITE}/unsub?t=${token}`;
   let r;
-  if (env.MAILERSEND_KEY) {
+  const msKey = env.MAILERSEND_KEY || env.MAILSENDER_KEY || env.MAILERSEND_API_KEY || env.MAILERSEND_TOKEN;
+  if (!msKey && !env.BREVO_KEY) throw new Error('Aucune clé d\'envoi trouvée : ajoutez le secret MAILERSEND_KEY dans Cloudflare (Settings → Variables and Secrets).');
+  if (!env.SENDER_EMAIL) throw new Error('Secret SENDER_EMAIL manquant dans Cloudflare.');
+  if (msKey) {
     r = await fetch('https://api.mailersend.com/v1/email', {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + env.MAILERSEND_KEY, 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + msKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: { email: env.SENDER_EMAIL, name: BRAND }, to: [{ email: to }], subject, html, headers: [{ name: 'List-Unsubscribe', value: `<${unsub}>` }] }),
     });
   } else {
