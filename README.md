@@ -6,9 +6,11 @@ Cloudflare Worker + D1 (base) + Workers AI (embeddings bge-m3) + Brevo (e-mails)
 ## Mise en ligne (une fois)
 1. Cloudflare → Storage & Databases → D1 → Create → nom `alerte-emploi`. Copier l'ID dans `wrangler.jsonc` (database_id).
 2. Workers & Pages → Create → Import a repository → ce dépôt → Deploy.
-3. Worker → Settings → Variables and Secrets → ajouter (type Secret) : FT_CLIENT_ID, FT_CLIENT_SECRET, BREVO_KEY, SENDER_EMAIL.
+3. Worker → Settings → Variables and Secrets → ajouter (type Secret) : ADZUNA_APP_ID, ADZUNA_APP_KEY (et/ou FT_CLIENT_ID, FT_CLIENT_SECRET), MAILERSEND_KEY (ou BREVO_KEY), SENDER_EMAIL.
 4. Worker → Settings → Domains & Routes → Add → Custom domain → `emploi.pdfgratuit.com`.
-5. Brevo → Senders, Domains → ajouter et authentifier `pdfgratuit.com` (enregistrements DNS à créer dans Cloudflare), expéditeur ex. `offres@pdfgratuit.com`.
+5. MailerSend (ou Brevo) → Domains → ajouter et vérifier `pdfgratuit.com` (enregistrements DNS à créer dans Cloudflare), expéditeur ex. `offres@pdfgratuit.com`.
+
+Test local : les clés vont dans `.dev.vars` (jamais dans git).
 
 Les tables de la base sont créées automatiquement au premier appel.
 

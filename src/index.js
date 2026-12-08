@@ -2,10 +2,13 @@
 // envoi quotidien des 10 offres France Travail les plus proches du CV.
 //
 // Liaisons (wrangler.jsonc) : DB (D1), AI (Workers AI), ASSETS (public/).
-// Secrets (Cloudflare → Worker → Settings → Variables and Secrets) :
-//   FT_CLIENT_ID, FT_CLIENT_SECRET  (francetravail.io, API « Offres d'emploi v2 »)
+// Secrets (Cloudflare → Worker → Settings → Variables and Secrets). Sources d'offres (au moins une) :
+//   ADZUNA_APP_ID, ADZUNA_APP_KEY   (developer.adzuna.com)
+//   FT_CLIENT_ID, FT_CLIENT_SECRET  (francetravail.io, API « Offres d'emploi v2 », facultatif)
+// Envoi des e-mails (un des deux) :
+//   MAILERSEND_KEY                  (mailersend.com → Integrations → API tokens)
 //   BREVO_KEY                       (brevo.com → SMTP & API → clé API)
-//   SENDER_EMAIL                    (adresse expéditrice validée dans Brevo)
+//   SENDER_EMAIL                    (adresse expéditrice d'un domaine vérifié chez le prestataire)
 
 const SITE = 'https://emploi.pdfgratuit.com';
 const BRAND = 'Alerte Emploi';
@@ -44,6 +47,7 @@ async function schema(env) {
       email TEXT UNIQUE NOT NULL,
       metier TEXT NOT NULL,
       dept TEXT,
+      lieu TEXT,
       contrat TEXT,
       vec TEXT NOT NULL,
       token TEXT NOT NULL,
@@ -62,7 +66,8 @@ async function signup(req, env) {
   const email = String(b.email || '').trim().toLowerCase();
   const metier = clean(b.metier, 80);
   const cv = clean(b.cv, 12000);
-  const dept = toDept(String(b.lieu || ''));
+  const lieu = clean(b.lieu, 5);
+  const dept = toDept(lieu);
   const contrat = CONTRATS.includes(b.contrat) ? b.contrat : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) return json({ ok: false, error: 'Adresse e-mail invalide.' }, 400);
   if (metier.length < 2) return json({ ok: false, error: 'Indiquez le métier recherché.' }, 400);
@@ -76,9 +81,9 @@ async function signup(req, env) {
   const now = new Date().toISOString();
   const existing = await env.DB.prepare('SELECT id, confirmed FROM users WHERE email = ?').bind(email).first();
   if (existing) {
-    await env.DB.prepare('UPDATE users SET metier=?, dept=?, contrat=?, vec=?, token=? WHERE id=?').bind(metier, dept || '', contrat, JSON.stringify(vec), token, existing.id).run();
+    await env.DB.prepare('UPDATE users SET metier=?, dept=?, lieu=?, contrat=?, vec=?, token=? WHERE id=?').bind(metier, dept || '', lieu, contrat, JSON.stringify(vec), token, existing.id).run();
   } else {
-    await env.DB.prepare('INSERT INTO users (email, metier, dept, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?)').bind(email, metier, dept || '', contrat, JSON.stringify(vec), token, now).run();
+    await env.DB.prepare('INSERT INTO users (email, metier, dept, lieu, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?,?)').bind(email, metier, dept || '', lieu, contrat, JSON.stringify(vec), token, now).run();
   }
   if (existing && existing.confirmed) return json({ ok: true, message: 'Votre profil a été mis à jour. Vous continuerez à recevoir vos offres chaque matin.' });
   await sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
@@ -115,7 +120,7 @@ async function dailyRun(env) {
   await env.DB.prepare("DELETE FROM users WHERE confirmed = 0 AND created < datetime('now', '-7 days')").run();
   const { results: users } = await env.DB.prepare('SELECT * FROM users WHERE confirmed = 1 AND (last_sent IS NULL OR last_sent < ?) ORDER BY id LIMIT ?').bind(today, USERS_PER_RUN).all();
   if (!users.length) return;
-  const token = await ftToken(env);
+  const token = env.FT_CLIENT_ID ? await ftToken(env) : null;
   for (const u of users) {
     try {
       await sendForUser(env, u, token, today);
@@ -128,8 +133,16 @@ async function dailyRun(env) {
 }
 
 async function sendForUser(env, u, token, today) {
-  let offers = await searchOffers(token, u, 1);
-  if (offers.length < 10) offers = await searchOffers(token, u, 3);
+  const find = async (days) => {
+    const lists = await Promise.all([
+      token ? searchOffers(token, u, days) : [],
+      env.ADZUNA_APP_ID ? searchAdzuna(env, u, days) : [],
+    ]);
+    const seenKey = new Set();
+    return lists.flat().filter((o) => { const k = (o.intitule + '|' + (o.entreprise?.nom || '')).toLowerCase(); if (seenKey.has(k)) return false; seenKey.add(k); return true; });
+  };
+  let offers = await find(1);
+  if (offers.length < 10) offers = await find(3);
   if (!offers.length) return;
   const { results: done } = await env.DB.prepare('SELECT offer_id FROM sent WHERE user_id = ?').bind(u.id).all();
   const seen = new Set(done.map((d) => d.offer_id));
@@ -170,6 +183,28 @@ async function searchOffers(token, u, days) {
   return (await r.json()).resultats || [];
 }
 
+// ---------- Adzuna (offres normalisées au format France Travail)
+async function searchAdzuna(env, u, days) {
+  const q = new URLSearchParams({ app_id: env.ADZUNA_APP_ID, app_key: env.ADZUNA_APP_KEY, what: u.metier, results_per_page: '50', max_days_old: String(days), sort_by: 'date', 'content-type': 'application/json' });
+  if (u.lieu && /^\d{5}$/.test(u.lieu)) { q.set('where', u.lieu); q.set('distance', '20'); }
+  else if (u.dept) q.set('where', DEPTS[u.dept] || u.dept);
+  if (u.contrat === 'CDI') q.set('permanent', '1');
+  if (u.contrat === 'CDD' || u.contrat === 'MIS') q.set('contract', '1');
+  const r = await fetch('https://api.adzuna.com/v1/api/jobs/fr/search/1?' + q);
+  if (!r.ok) throw new Error('Adzuna ' + r.status);
+  return ((await r.json()).results || []).map((a) => ({
+    id: 'AZ' + a.id,
+    url: a.redirect_url,
+    intitule: (a.title || '').replace(/<[^>]+>/g, ''),
+    description: (a.description || '').replace(/<[^>]+>/g, ''),
+    dateCreation: a.created,
+    entreprise: { nom: a.company?.display_name },
+    lieuTravail: { libelle: a.location?.display_name },
+    typeContratLibelle: a.contract_type === 'permanent' ? 'CDI' : a.contract_type === 'contract' ? 'CDD / mission' : '',
+    source: 'Adzuna',
+  }));
+}
+
 // ---------- IA (embeddings)
 async function embed(env, texts) {
   const out = [];
@@ -189,23 +224,27 @@ function cosine(a, b) {
 
 // ---------- E-mails (Brevo)
 async function sendMail(env, to, subject, html, token) {
-  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: { 'api-key': env.BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      sender: { name: BRAND, email: env.SENDER_EMAIL },
-      to: [{ email: to }],
-      subject,
-      htmlContent: html,
-      headers: { 'List-Unsubscribe': `<${SITE}/unsub?t=${token}>` },
-    }),
-  });
-  if (!r.ok) throw new Error('Brevo ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  const unsub = `${SITE}/unsub?t=${token}`;
+  let r;
+  if (env.MAILERSEND_KEY) {
+    r = await fetch('https://api.mailersend.com/v1/email', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + env.MAILERSEND_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: { email: env.SENDER_EMAIL, name: BRAND }, to: [{ email: to }], subject, html, headers: [{ name: 'List-Unsubscribe', value: `<${unsub}>` }] }),
+    });
+  } else {
+    r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': env.BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ sender: { name: BRAND, email: env.SENDER_EMAIL }, to: [{ email: to }], subject, htmlContent: html, headers: { 'List-Unsubscribe': `<${unsub}>` } }),
+    });
+  }
+  if (!r.ok) throw new Error('E-mail ' + r.status + ' ' + (await r.text()).slice(0, 200));
 }
 
 function digest(u, offers) {
   const items = offers.map((o) => {
-    const link = `https://candidat.francetravail.fr/offres/recherche/detail/${encodeURIComponent(o.id)}`;
+    const link = o.url || `https://candidat.francetravail.fr/offres/recherche/detail/${encodeURIComponent(o.id)}`;
     const meta = [o.entreprise?.nom, o.lieuTravail?.libelle, o.typeContratLibelle || o.typeContrat, o.dateCreation ? new Date(o.dateCreation).toLocaleDateString('fr-FR') : ''].filter(Boolean).map(esc).join(' · ');
     return `<tr><td style="padding:14px 0;border-bottom:1px solid #e5e7eb">
       <a href="${link}" style="font-size:16px;font-weight:600;color:#1d4ed8;text-decoration:none">${esc(o.intitule || 'Offre')}</a>
@@ -213,7 +252,7 @@ function digest(u, offers) {
   }).join('');
   return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.dept ? ', département ' + esc(u.dept) : ''}) :</p>
     <table width="100%" cellspacing="0" cellpadding="0">${items}</table>
-    <p style="color:#6b7280;font-size:13px">Offres issues de France Travail. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
+    <p style="color:#6b7280;font-size:13px">Offres issues de France Travail et d'Adzuna. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
 }
 
 function mailLayout(body, token) {
@@ -225,6 +264,7 @@ function mailLayout(body, token) {
 }
 
 // ---------- Utilitaires
+const DEPTS = {'01':'Ain','02':'Aisne','03':'Allier','04':'Alpes-de-Haute-Provence','05':'Hautes-Alpes','06':'Alpes-Maritimes','07':'Ardèche','08':'Ardennes','09':'Ariège','10':'Aube','11':'Aude','12':'Aveyron','13':'Bouches-du-Rhône','14':'Calvados','15':'Cantal','16':'Charente','17':'Charente-Maritime','18':'Cher','19':'Corrèze','2A':'Corse-du-Sud','2B':'Haute-Corse','21':"Côte-d'Or",'22':"Côtes-d'Armor",'23':'Creuse','24':'Dordogne','25':'Doubs','26':'Drôme','27':'Eure','28':'Eure-et-Loir','29':'Finistère','30':'Gard','31':'Haute-Garonne','32':'Gers','33':'Gironde','34':'Hérault','35':'Ille-et-Vilaine','36':'Indre','37':'Indre-et-Loire','38':'Isère','39':'Jura','40':'Landes','41':'Loir-et-Cher','42':'Loire','43':'Haute-Loire','44':'Loire-Atlantique','45':'Loiret','46':'Lot','47':'Lot-et-Garonne','48':'Lozère','49':'Maine-et-Loire','50':'Manche','51':'Marne','52':'Haute-Marne','53':'Mayenne','54':'Meurthe-et-Moselle','55':'Meuse','56':'Morbihan','57':'Moselle','58':'Nièvre','59':'Nord','60':'Oise','61':'Orne','62':'Pas-de-Calais','63':'Puy-de-Dôme','64':'Pyrénées-Atlantiques','65':'Hautes-Pyrénées','66':'Pyrénées-Orientales','67':'Bas-Rhin','68':'Haut-Rhin','69':'Rhône','70':'Haute-Saône','71':'Saône-et-Loire','72':'Sarthe','73':'Savoie','74':'Haute-Savoie','75':'Paris','76':'Seine-Maritime','77':'Seine-et-Marne','78':'Yvelines','79':'Deux-Sèvres','80':'Somme','81':'Tarn','82':'Tarn-et-Garonne','83':'Var','84':'Vaucluse','85':'Vendée','86':'Vienne','87':'Haute-Vienne','88':'Vosges','89':'Yonne','90':'Territoire de Belfort','91':'Essonne','92':'Hauts-de-Seine','93':'Seine-Saint-Denis','94':'Val-de-Marne','95':"Val-d'Oise",'971':'Guadeloupe','972':'Martinique','973':'Guyane','974':'La Réunion','976':'Mayotte'};
 function toDept(s) {
   s = s.trim().toUpperCase().replace(/\s/g, '');
   if (!s) return '';
@@ -247,4 +287,4 @@ function page(title, body) {
   <body><header class="top"><a href="/" class="logo">${BRAND}</a></header><main class="box"><h1>${title}</h1>${body}<p><a href="/">Retour à l'accueil</a></p></main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
-export { toDept, cosine };
+export { toDept, cosine, searchAdzuna };
