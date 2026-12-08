@@ -209,7 +209,7 @@ async function ftToken(env) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.FT_CLIENT_ID, client_secret: env.FT_CLIENT_SECRET, scope: 'api_offresdemploiv2 o2dsoffre' }),
   });
-  if (!r.ok) throw new Error('France Travail token ' + r.status);
+  if (!r.ok) throw new Error('France Travail token ' + r.status + ' ' + (await r.text()).slice(0, 120));
   return (await r.json()).access_token;
 }
 
