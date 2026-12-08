@@ -197,7 +197,12 @@ async function status(env) {
     try {
       const n = (await searchOffers(await ftToken(env), { metier: 'comptable', lieu: 'IDF', contrat: '' }, 7)).length;
       out.franceTravail = `OK (${n} offres test)`;
-    } catch (e) { out.franceTravail = 'erreur : ' + String(e.message || e).slice(0, 120); }
+    } catch (e) {
+      out.franceTravail = 'erreur : ' + String(e.message || e).slice(0, 120);
+      const id = String(env.FT_CLIENT_ID), sec = String(env.FT_CLIENT_SECRET || '');
+      // Indices de format uniquement, jamais les valeurs
+      out.verif = { idCommenceParPAR: id.trim().startsWith('PAR_'), secretPresent: sec.trim().length > 0, espacesAutour: id !== id.trim() || sec !== sec.trim(), idPlusLongQueSecret: id.trim().length > sec.trim().length };
+    }
   }
   return json(out);
 }
@@ -207,7 +212,7 @@ async function ftToken(env) {
   const r = await fetch('https://entreprise.francetravail.fr/connexion/oauth2/access_token?realm=%2Fpartenaire', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.FT_CLIENT_ID, client_secret: env.FT_CLIENT_SECRET, scope: 'api_offresdemploiv2 o2dsoffre' }),
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: String(env.FT_CLIENT_ID).trim(), client_secret: String(env.FT_CLIENT_SECRET || '').trim(), scope: 'api_offresdemploiv2 o2dsoffre' }),
   });
   if (!r.ok) throw new Error('France Travail token ' + r.status + ' ' + (await r.text()).slice(0, 120));
   return (await r.json()).access_token;
