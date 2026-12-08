@@ -117,7 +117,7 @@ async function confirm(url, env, ctx) {
 async function firstSend(env, u) {
   const today = new Date().toISOString().slice(0, 10);
   try {
-    const token = env.FT_CLIENT_ID ? await ftToken(env) : null;
+    const token = env.FT_CLIENT_ID ? await ftToken(env).catch((e) => (console.error(e), null)) : null;
     await sendForUser(env, u, token, today);
   } catch (e) {
     console.error('firstSend', u.id, e.message);
@@ -145,7 +145,7 @@ async function dailyRun(env) {
   await env.DB.prepare('DELETE FROM cache WHERE day < ?').bind(today).run();
   const { results: users } = await env.DB.prepare('SELECT * FROM users WHERE confirmed = 1 AND (last_sent IS NULL OR last_sent < ?) ORDER BY id LIMIT ?').bind(today, USERS_PER_RUN).all();
   if (!users.length) return;
-  const token = env.FT_CLIENT_ID ? await ftToken(env) : null;
+  const token = env.FT_CLIENT_ID ? await ftToken(env).catch((e) => (console.error(e), null)) : null;
   for (const u of users) {
     try {
       await sendForUser(env, u, token, today);
