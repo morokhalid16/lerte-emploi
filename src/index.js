@@ -295,7 +295,7 @@ function digest(u, offers) {
   }).join('');
   return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.lieu === 'IDF' ? ', Île-de-France' : ', toute la France'}${u.contrat ? ', ' + CONTRAT_LABEL[u.contrat] : ''}) :</p>
     <table width="100%" cellspacing="0" cellpadding="0">${items}</table>
-    <p style="color:#6b7280;font-size:13px">Offres issues de ${[...new Set(offers.map((o) => o.source || 'France Travail'))].join(' et ')}. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
+    <p style="color:#6b7280;font-size:13px">Offres issues ${[...new Set(offers.map((o) => o.source || 'France Travail'))].map((x) => (/^[AEIOU]/i.test(x) ? "d'" : 'de ') + x).join(' et ')}. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
 }
 
 function mailLayout(body, token) {
