@@ -113,18 +113,21 @@ async function signup(req, env) {
   const token = rand();
   const now = new Date().toISOString();
   const existing = await step('base de données', () => env.DB.prepare('SELECT id, confirmed FROM users WHERE email = ?').bind(email).first());
+  let userId = existing?.id;
   if (existing) {
     await env.DB.prepare('UPDATE users SET metier=?, dept=?, lieu=?, contrat=?, vec=?, token=? WHERE id=?').bind(metier, dept || '', lieu, contrat, JSON.stringify(vec), token, existing.id).run();
   } else {
-    await env.DB.prepare('INSERT INTO users (email, metier, dept, lieu, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?,?)').bind(email, metier, dept || '', lieu, contrat, JSON.stringify(vec), token, now).run();
+    userId = (await env.DB.prepare('INSERT INTO users (email, metier, dept, lieu, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?,?) RETURNING id').bind(email, metier, dept || '', lieu, contrat, JSON.stringify(vec), token, now).first()).id;
   }
-  if (existing && existing.confirmed) return json({ ok: true, metier, message: `Votre profil a été mis à jour (métier : ${metier}). Vous continuerez à recevoir vos offres chaque matin.` });
+  const profil = { metier, lieu, dept, contrat, vec };
+  if (existing && existing.confirmed) return json({ ok: true, metier, offres: await instantOffers(env, userId, profil), message: `Votre profil a été mis à jour (métier : ${metier}). Vous continuerez à recevoir vos offres chaque matin.` });
   await step('envoi de l\'e-mail', () => sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
     <p>Bonjour,</p>
     <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>${contrat ? ' (' + CONTRAT_LABEL[contrat] + ')' : ''}. Pour changer de poste plus tard, réinscrivez-vous simplement avec la même adresse.</p>
     <p style="margin:24px 0"><a href="${SITE}/confirm?t=${token}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Confirmer mon inscription</a></p>
     <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token));
-  return json({ ok: true, metier, message: `Poste : ${metier}. Presque fini ! Ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
+  const offres = await instantOffers(env, userId, profil);
+  return json({ ok: true, metier, offres, message: `Poste : ${metier}.${offres.length ? ' Vos offres du moment sont juste en dessous.' : ''} Pour recevoir les nouvelles chaque matin, ouvrez l'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».` });
 }
 
 async function confirm(url, env, ctx) {
@@ -167,6 +170,7 @@ async function dailyRun(env) {
   // Nettoyage : inscriptions non confirmées depuis plus de 7 jours
   await env.DB.prepare("DELETE FROM users WHERE confirmed = 0 AND created < datetime('now', '-7 days')").run();
   await env.DB.prepare('DELETE FROM cache WHERE day < ?').bind(today).run();
+  await env.DB.prepare('DELETE FROM sent WHERE user_id NOT IN (SELECT id FROM users)').run();
   const { results: users } = await env.DB.prepare('SELECT * FROM users WHERE confirmed = 1 AND (last_sent IS NULL OR last_sent < ?) ORDER BY id LIMIT ?').bind(today, USERS_PER_RUN).all();
   if (!users.length) return;
   const token = env.FT_CLIENT_ID ? await ftToken(env).catch((e) => (console.error(e), null)) : null;
@@ -182,6 +186,18 @@ async function dailyRun(env) {
 }
 
 async function sendForUser(env, u, token, today) {
+  const top = await topOffers(env, u, token);
+  if (!top.length) return;
+  await sendMail(env, u.email, `Vos ${top.length} offres du jour – ${u.metier}`, digest(u, top), u.token);
+  await markSent(env, u.id, top, today);
+  // On ne garde que 60 jours d'historique d'offres envoyées
+  await env.DB.prepare("DELETE FROM sent WHERE user_id = ? AND day < date('now', '-60 days')").bind(u.id).run();
+}
+
+const markSent = (env, userId, offers, day) => env.DB.prepare('INSERT OR IGNORE INTO sent (user_id, offer_id, day) SELECT ?1, value, ?2 FROM json_each(?3)').bind(userId, day, JSON.stringify(offers.map((o) => o.id))).run();
+
+// Les 10 offres les plus proches du CV (u.vec), hors offres déjà envoyées à u.id
+async function topOffers(env, u, token) {
   // Une recherche par profil (métier + zone + contrat) et par jour, partagée entre inscrits via le cache D1.
   const dedupe = (list) => { const k = new Set(); return list.filter((o) => { const x = (o.intitule + '|' + (o.entreprise?.nom || '')).toLowerCase(); if (k.has(x)) return false; k.add(x); return true; }); };
   const az = (who) => (env.ADZUNA_APP_ID ? cached(env, 'az', who, 3, () => searchAdzuna(env, who, 3)) : []);
@@ -197,23 +213,37 @@ async function sendForUser(env, u, token, today) {
     offers = dedupe([...offers, ...more.flat()]);
   }
   if (CONTRAT_WORDS[u.contrat]) offers = offers.filter((o) => CONTRAT_WORDS[u.contrat].test(`${o.intitule} ${o.typeContratLibelle || ''} ${o.description || ''}`));
-  if (!offers.length) return;
+  if (!offers.length) return [];
   const { results: done } = await env.DB.prepare('SELECT offer_id FROM sent WHERE user_id = ?').bind(u.id).all();
   const seen = new Set(done.map((d) => d.offer_id));
   offers = offers.filter((o) => !seen.has(o.id)).slice(0, OFFERS_PER_USER);
-  if (!offers.length) return;
+  if (!offers.length) return [];
   const vecs = await embed(env, offers.map((o) => `${o.intitule}\n${(o.description || '').slice(0, 1500)}`));
-  const cv = JSON.parse(u.vec);
+  const cv = typeof u.vec === 'string' ? JSON.parse(u.vec) : u.vec;
   const now = Date.now();
   const scored = offers.map((o, i) => {
     const ageDays = (now - Date.parse(o.dateCreation || o.dateActualisation || now)) / 864e5;
     const recency = Math.max(0, 1 - ageDays / 7) * 0.05;   // léger bonus aux offres les plus récentes
     return { o, s: cosine(cv, vecs[i]) + recency };
   }).sort((a, b) => b.s - a.s).slice(0, 10);
-  await sendMail(env, u.email, `Vos ${scored.length} offres du jour – ${u.metier}`, digest(u, scored.map((x) => x.o)), u.token);
-  await env.DB.prepare('INSERT OR IGNORE INTO sent (user_id, offer_id, day) SELECT ?1, value, ?2 FROM json_each(?3)').bind(u.id, today, JSON.stringify(scored.map((x) => x.o.id))).run();
-  // On ne garde que 60 jours d'historique d'offres envoyées
-  await env.DB.prepare("DELETE FROM sent WHERE user_id = ? AND day < date('now', '-60 days')").bind(u.id).run();
+  return scored.map((x) => x.o);
+}
+
+// Offres affichées tout de suite sur le site après validation (comptées comme déjà vues : l'e-mail en apporte d'autres)
+async function instantOffers(env, userId, u) {
+  try {
+    const token = env.FT_CLIENT_ID ? await ftToken(env).catch(() => null) : null;
+    const top = await topOffers(env, { ...u, id: userId }, token);
+    if (top.length) await markSent(env, userId, top, new Date().toISOString().slice(0, 10));
+    return top.map((o) => ({
+      titre: o.intitule || 'Offre', entreprise: o.entreprise?.nom || '', lieu: o.lieuTravail?.libelle || '',
+      contrat: o.typeContratLibelle || o.typeContrat || '', date: o.dateCreation ? new Date(o.dateCreation).toLocaleDateString('fr-FR') : '',
+      url: o.url || `https://candidat.francetravail.fr/offres/recherche/detail/${encodeURIComponent(o.id)}`, source: o.source || 'France Travail',
+    }));
+  } catch (e) {
+    console.error('instantOffers', e.message);
+    return [];
+  }
 }
 
 // ---------- État des sources (sans secret ; Adzuna non appelé pour ménager son quota)

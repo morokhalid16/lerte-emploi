@@ -34,3 +34,11 @@ footer a{color:#6b7280;margin:0 8px}
 .metier input{font-size:1.1rem;font-weight:600}
 .metier .btn{margin-top:14px;background:#16a34a}
 .metier.hidden{display:none}
+.offres{max-width:620px;margin:0 auto 24px;padding:0 4px}
+.offres.hidden{display:none}
+.offres h2{font-size:1.35rem;margin:8px 0 4px}
+.offres .sub,.offres .empty{color:#4b5563;margin:0 0 14px}
+.offre{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:14px 16px;margin-bottom:10px}
+.offre a{font-weight:700;font-size:1.05rem;text-decoration:none}
+.offre a:hover{text-decoration:underline}
+.offre .meta{color:#6b7280;font-size:.92rem;margin-top:4px}

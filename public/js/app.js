@@ -60,16 +60,38 @@
   metierIn.addEventListener('input', function () { okBtn.textContent = 'Valider ce poste'; });
   metierIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); okBtn.click(); } });
 
+  // Les offres du jour, affichées tout de suite
+  function el(tag, cls, text) { var x = document.createElement(tag); if (cls) x.className = cls; if (text) x.textContent = text; return x; }
+  function render(list, metier) {
+    var box = document.getElementById('offres');
+    box.innerHTML = '';
+    if (!list.length) {
+      box.appendChild(el('p', 'empty', "Pas d'offre récente pour « " + metier + ' » pour le moment. Dès que de nouvelles offres sont publiées, vous les recevez par e-mail.'));
+    } else {
+      box.appendChild(el('h2', '', 'Vos ' + list.length + ' offres du moment'));
+      box.appendChild(el('p', 'sub', 'Classées selon leur proximité avec votre CV. Les suivantes arrivent par e-mail chaque matin, jamais deux fois les mêmes.'));
+      list.forEach(function (o) {
+        var card = el('article', 'offre');
+        var a = el('a', '', o.titre); a.href = o.url; a.target = '_blank'; a.rel = 'noopener nofollow';
+        card.appendChild(a);
+        card.appendChild(el('div', 'meta', [o.entreprise, o.lieu, o.contrat, o.date].filter(Boolean).join(' · ')));
+        box.appendChild(card);
+      });
+    }
+    box.classList.remove('hidden');
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   // Étape 2 : inscription avec le poste validé
   okBtn.addEventListener('click', async function () {
     var metier = metierIn.value.trim();
     if (metier.length < 2) { show('Indiquez le poste recherché (ex. Comptable, Vendeur).'); metierIn.focus(); return; }
-    okBtn.disabled = true; metierIn.disabled = true; okBtn.textContent = 'Inscription…';
+    okBtn.disabled = true; metierIn.disabled = true; okBtn.textContent = 'Recherche de vos offres…';
     try {
       var r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: valid(), zone: document.getElementById('zone').value, contrat: document.getElementById('contrat').value, cv: cvText, metier: metier, consent: true }) });
       var d = await r.json();
       show((d.message || d.error || 'Erreur') + (d.detail ? '\nDétail : ' + d.detail : ''), d.ok);
-      if (d.ok) { check.classList.add('hidden'); return; }
+      if (d.ok) { check.classList.add('hidden'); render(d.offres || [], metier); return; }
     } catch (err) { show('Connexion impossible. Réessayez dans un instant.'); }
     okBtn.disabled = false; metierIn.disabled = false; okBtn.textContent = 'Valider';
   });
