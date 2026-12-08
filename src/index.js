@@ -4,6 +4,7 @@
 // Liaisons (wrangler.jsonc) : DB (D1), AI (Workers AI), ASSETS (public/).
 // Secrets (Cloudflare → Worker → Settings → Variables and Secrets). Sources d'offres (au moins une) :
 //   ADZUNA_APP_ID, ADZUNA_APP_KEY   (developer.adzuna.com)
+//   JOOBLE_KEY                      (jooble.org/api/about, facultatif)
 //   FT_CLIENT_ID, FT_CLIENT_SECRET  (francetravail.io, API « Offres d'emploi v2 », facultatif)
 // Envoi des e-mails (un des deux) :
 //   MAILERSEND_KEY                  (mailersend.com → Integrations → API tokens)
@@ -161,13 +162,14 @@ async function sendForUser(env, u, token, today) {
   // Une recherche par profil (métier + zone + contrat) et par jour, partagée entre inscrits via le cache D1.
   const dedupe = (list) => { const k = new Set(); return list.filter((o) => { const x = (o.intitule + '|' + (o.entreprise?.nom || '')).toLowerCase(); if (k.has(x)) return false; k.add(x); return true; }); };
   const az = (who) => (env.ADZUNA_APP_ID ? cached(env, 'az', who, 3, () => searchAdzuna(env, who, 3)) : []);
+  const jb = (who) => (env.JOOBLE_KEY ? cached(env, 'jb', who, 3, () => searchJooble(env, who, 3)) : []);
   const ft = (who, days) => (token ? cached(env, 'ft', who, days, () => searchOffers(token, who, days)) : []);
-  let [ftList, azList] = await Promise.all([ft(u, 1), az(u)]);
-  if (ftList.length < 10) ftList = await ft(u, 3);
-  let offers = dedupe([...ftList, ...azList]);
+  let [ftList, azList, jbList] = await Promise.all([ft(u, 1), az(u), jb(u)]);
+  if (token && ftList.length < 10) ftList = await ft(u, 3);
+  let offers = dedupe([...ftList, ...azList, ...jbList]);
   if (offers.length < 5 && u.metier.split(/\s+/).length > 2) {
     const short = { ...u, metier: u.metier.split(/\s+/).slice(0, 2).join(' ') };
-    const more = await Promise.all([ft(short, 3), azList.length ? [] : az(short)]);
+    const more = await Promise.all([ft(short, 3), azList.length ? [] : az(short), jbList.length ? [] : jb(short)]);
     offers = dedupe([...offers, ...more.flat()]);
   }
   if (CONTRAT_WORDS[u.contrat]) offers = offers.filter((o) => CONTRAT_WORDS[u.contrat].test(`${o.intitule} ${o.typeContratLibelle || ''} ${o.description || ''}`));
@@ -192,7 +194,7 @@ async function sendForUser(env, u, token, today) {
 
 // ---------- État des sources (sans secret ; Adzuna non appelé pour ménager son quota)
 async function status(env) {
-  const out = { franceTravail: 'non configuré', adzuna: env.ADZUNA_APP_ID ? 'configuré' : 'non configuré', email: env.BREVO_KEY ? 'Brevo configuré' : 'Brevo non configuré' };
+  const out = { franceTravail: 'non configuré', adzuna: env.ADZUNA_APP_ID ? 'configuré' : 'non configuré', jooble: 'non configuré', email: env.BREVO_KEY ? 'Brevo configuré' : 'Brevo non configuré' };
   if (env.FT_CLIENT_ID) {
     try {
       const n = (await searchOffers(await ftToken(env), { metier: 'comptable', lieu: 'IDF', contrat: '' }, 7)).length;
@@ -203,6 +205,12 @@ async function status(env) {
       // Indices de format uniquement, jamais les valeurs
       out.verif = { idCommenceParPAR: id.trim().startsWith('PAR_'), secretPresent: sec.trim().length > 0, espacesAutour: id !== id.trim() || sec !== sec.trim(), idPlusLongQueSecret: id.trim().length > sec.trim().length };
     }
+  }
+  if (env.JOOBLE_KEY) {
+    try {
+      const n = (await searchJooble(env, { metier: 'comptable', lieu: 'IDF', contrat: '' }, 7)).length;
+      out.jooble = `OK (${n} offres test)`;
+    } catch (e) { out.jooble = 'erreur : ' + String(e.message || e).slice(0, 120); }
   }
   return json(out);
 }
@@ -248,7 +256,8 @@ async function cached(env, src, u, days, fn) {
       console.error(src, 'quota dépassé, pause jusqu\'à demain');
       return [];
     }
-    throw e;
+    console.error(src, e.message);   // une source en panne ne bloque pas les autres
+    return [];
   }
   list = list.map((o) => ({ ...o, description: (o.description || '').slice(0, 1500) }));
   await env.DB.prepare('INSERT OR REPLACE INTO cache (k, day, data) VALUES (?,?,?)').bind(key, day, JSON.stringify(list)).run();
@@ -277,6 +286,31 @@ async function searchAdzuna(env, u, days) {
     typeContratLibelle: a.contract_type === 'permanent' ? 'CDI' : a.contract_type === 'contract' ? 'CDD / mission' : '',
     source: 'Adzuna',
   }));
+}
+
+// ---------- Jooble (offres normalisées au même format)
+const JOOBLE_TYPES = { CDI: /\bCDI\b/i, CDD: /\bCDD\b/i, MIS: /int[ée]rim/i };
+async function searchJooble(env, u, days) {
+  const kw = u.contrat === 'STAGE' ? u.metier + ' stage' : u.contrat === 'ALT' ? u.metier + ' alternance' : u.metier;
+  const body = { keywords: kw, location: u.lieu === 'IDF' ? 'Île-de-France' : u.dept ? DEPTS[u.dept] || u.dept : '', page: '1', ResultOnPage: '50', datecreatedfrom: new Date(Date.now() - days * 864e5).toISOString().slice(0, 10) };
+  const r = await fetch('https://jooble.org/api/' + encodeURIComponent(String(env.JOOBLE_KEY).trim()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('Jooble ' + r.status);
+  const strip = (x) => String(x || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+  let jobs = ((await r.json()).jobs || []).map((j) => ({
+    id: 'JB' + j.id,
+    url: j.link,
+    intitule: strip(j.title),
+    description: strip(j.snippet),
+    dateCreation: j.updated,
+    entreprise: { nom: strip(j.company) },
+    lieuTravail: { libelle: strip(j.location) },
+    typeContratLibelle: strip(j.type),
+    source: 'Jooble',
+  }));
+  // Contrat : on écarte seulement les offres dont le type indiqué contredit le choix
+  const want = JOOBLE_TYPES[u.contrat];
+  if (want) jobs = jobs.filter((o) => !o.typeContratLibelle || want.test(o.typeContratLibelle) || !Object.values(JOOBLE_TYPES).some((re) => re.test(o.typeContratLibelle)));
+  return jobs;
 }
 
 // ---------- IA : métier recherché lu dans le CV
@@ -397,4 +431,4 @@ function page(title, body) {
   <body><header class="top"><a href="/" class="logo">${BRAND}</a></header><main class="box"><h1>${title}</h1>${body}<p><a href="/">Retour à l'accueil</a></p></main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
-export { toDept, cosine, searchAdzuna, guessMetier };
+export { toDept, cosine, searchAdzuna, searchJooble, guessMetier };
