@@ -4,7 +4,7 @@
 // Liaisons (wrangler.jsonc) : DB (D1), AI (Workers AI), ASSETS (public/).
 // Secrets (Cloudflare → Worker → Settings → Variables and Secrets). Sources d'offres (au moins une) :
 //   ADZUNA_APP_ID, ADZUNA_APP_KEY   (developer.adzuna.com)
-//   JOOBLE_KEY                      (jooble.org/api/about, facultatif)
+//   JOOBLE_KEY                      (fr.jooble.org/api/about, clé France, facultatif)
 //   FT_CLIENT_ID, FT_CLIENT_SECRET  (francetravail.io, API « Offres d'emploi v2 », facultatif)
 // Envoi des e-mails (un des deux) :
 //   MAILERSEND_KEY                  (mailersend.com → Integrations → API tokens)
