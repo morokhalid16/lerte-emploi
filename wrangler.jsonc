@@ -6,7 +6,7 @@
   "assets": { "directory": "./public", "binding": "ASSETS" },
   "ai": { "binding": "AI" },
   "d1_databases": [
-    { "binding": "DB", "database_name": "alerte-emploi", "database_id": "A_REMPLACER_PAR_L_ID_D1" }
+    { "binding": "DB", "database_name": "alerte-emploi", "database_id": "1db718d7-8edc-4521-a3ad-7464fec4b8b3" }
   ],
   // Toutes les 10 minutes entre 5 h et 7 h 50 UTC (6 h-8 h 50 à Paris l'hiver) : 8 inscrits par passage.
   "triggers": { "crons": ["*/10 5-7 * * *"] },
