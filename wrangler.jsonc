@@ -1,0 +1,14 @@
+{
+  "name": "alerte-emploi",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "ai": { "binding": "AI" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "alerte-emploi", "database_id": "A_REMPLACER_PAR_L_ID_D1" }
+  ],
+  // Toutes les 10 minutes entre 5 h et 7 h 50 UTC (6 h-8 h 50 à Paris l'hiver) : 8 inscrits par passage.
+  "triggers": { "crons": ["*/10 5-7 * * *"] },
+  "vars": { }
+}

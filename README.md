@@ -1,0 +1,18 @@
+# Alerte Emploi (emploi.pdfgratuit.com)
+
+Inscription avec CV (lu dans le navigateur), e-mail confirmé, puis chaque matin les 10 offres France Travail les plus proches du CV.
+Cloudflare Worker + D1 (base) + Workers AI (embeddings bge-m3) + Brevo (e-mails). Aucune dépendance npm.
+
+## Mise en ligne (une fois)
+1. Cloudflare → Storage & Databases → D1 → Create → nom `alerte-emploi`. Copier l'ID dans `wrangler.jsonc` (database_id).
+2. Workers & Pages → Create → Import a repository → ce dépôt → Deploy.
+3. Worker → Settings → Variables and Secrets → ajouter (type Secret) : FT_CLIENT_ID, FT_CLIENT_SECRET, BREVO_KEY, SENDER_EMAIL.
+4. Worker → Settings → Domains & Routes → Add → Custom domain → `emploi.pdfgratuit.com`.
+5. Brevo → Senders, Domains → ajouter et authentifier `pdfgratuit.com` (enregistrements DNS à créer dans Cloudflare), expéditeur ex. `offres@pdfgratuit.com`.
+
+Les tables de la base sont créées automatiquement au premier appel.
+
+## Limites du plan gratuit
+- 8 inscrits par passage, un passage toutes les 10 minutes de 6 h à 9 h (Paris, hiver) : environ 140 inscrits par jour.
+  Au-delà : Workers Paid (5 $/mois) et augmenter USERS_PER_RUN dans src/index.js.
+- Brevo gratuit : 300 e-mails par jour.

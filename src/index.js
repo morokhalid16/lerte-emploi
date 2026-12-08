@@ -1,0 +1,250 @@
+// Alerte emploi : inscription (CV lu dans le navigateur), confirmation par e-mail,
+// envoi quotidien des 10 offres France Travail les plus proches du CV.
+//
+// Liaisons (wrangler.jsonc) : DB (D1), AI (Workers AI), ASSETS (public/).
+// Secrets (Cloudflare → Worker → Settings → Variables and Secrets) :
+//   FT_CLIENT_ID, FT_CLIENT_SECRET  (francetravail.io, API « Offres d'emploi v2 »)
+//   BREVO_KEY                       (brevo.com → SMTP & API → clé API)
+//   SENDER_EMAIL                    (adresse expéditrice validée dans Brevo)
+
+const SITE = 'https://emploi.pdfgratuit.com';
+const BRAND = 'Alerte Emploi';
+const EMB_MODEL = '@cf/baai/bge-m3';     // embeddings multilingues (français)
+const USERS_PER_RUN = 8;                 // limite de sous-requêtes du plan gratuit
+const OFFERS_PER_USER = 100;
+const CONTRATS = ['', 'CDI', 'CDD', 'MIS'];
+
+export default {
+  async fetch(req, env, ctx) {
+    await schema(env);
+    const url = new URL(req.url);
+    try {
+      if (url.pathname === '/api/signup' && req.method === 'POST') return await signup(req, env);
+      if (url.pathname === '/confirm') return await confirm(url, env);
+      if (url.pathname === '/unsub') return await unsub(url, env, req);
+    } catch (e) {
+      console.error(e);
+      return json({ ok: false, error: 'Erreur du serveur. Réessayez dans quelques minutes.' }, 500);
+    }
+    return env.ASSETS.fetch(req);
+  },
+  async scheduled(event, env, ctx) {
+    await schema(env);
+    await dailyRun(env);
+  },
+};
+
+// ---------- Base de données (créée automatiquement)
+let ready = false;
+async function schema(env) {
+  if (ready) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT UNIQUE NOT NULL,
+      metier TEXT NOT NULL,
+      dept TEXT,
+      contrat TEXT,
+      vec TEXT NOT NULL,
+      token TEXT NOT NULL,
+      confirmed INTEGER DEFAULT 0,
+      created TEXT NOT NULL,
+      last_sent TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS sent (user_id INTEGER NOT NULL, offer_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, offer_id))`),
+  ]);
+  ready = true;
+}
+
+// ---------- Inscription
+async function signup(req, env) {
+  const b = await req.json().catch(() => ({}));
+  const email = String(b.email || '').trim().toLowerCase();
+  const metier = clean(b.metier, 80);
+  const cv = clean(b.cv, 12000);
+  const dept = toDept(String(b.lieu || ''));
+  const contrat = CONTRATS.includes(b.contrat) ? b.contrat : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) return json({ ok: false, error: 'Adresse e-mail invalide.' }, 400);
+  if (metier.length < 2) return json({ ok: false, error: 'Indiquez le métier recherché.' }, 400);
+  if (cv.length < 200) return json({ ok: false, error: "Nous n'avons pas pu lire assez de texte dans ce CV. Utilisez un PDF avec du texte (pas une photo scannée)." }, 400);
+  if (b.consent !== true) return json({ ok: false, error: 'Merci d\'accepter la politique de confidentialité.' }, 400);
+  if (b.lieu && dept === null) return json({ ok: false, error: 'Code postal ou département non reconnu (ex. 93 ou 75011).' }, 400);
+
+  // Empreinte du CV : seul ce vecteur est conservé, jamais le texte du CV.
+  const [vec] = await embed(env, [`Métier recherché : ${metier}\n${cv}`]);
+  const token = rand();
+  const now = new Date().toISOString();
+  const existing = await env.DB.prepare('SELECT id, confirmed FROM users WHERE email = ?').bind(email).first();
+  if (existing) {
+    await env.DB.prepare('UPDATE users SET metier=?, dept=?, contrat=?, vec=?, token=? WHERE id=?').bind(metier, dept || '', contrat, JSON.stringify(vec), token, existing.id).run();
+  } else {
+    await env.DB.prepare('INSERT INTO users (email, metier, dept, contrat, vec, token, created) VALUES (?,?,?,?,?,?,?)').bind(email, metier, dept || '', contrat, JSON.stringify(vec), token, now).run();
+  }
+  if (existing && existing.confirmed) return json({ ok: true, message: 'Votre profil a été mis à jour. Vous continuerez à recevoir vos offres chaque matin.' });
+  await sendMail(env, email, `Confirmez votre inscription à ${BRAND}`, mailLayout(`
+    <p>Bonjour,</p>
+    <p>Vous (ou quelqu'un utilisant votre adresse) avez demandé à recevoir chaque matin les offres d'emploi les plus proches de votre CV, pour le métier : <strong>${esc(metier)}</strong>.</p>
+    <p style="margin:24px 0"><a href="${SITE}/confirm?t=${token}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Confirmer mon inscription</a></p>
+    <p>Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : vos données seront supprimées automatiquement sous 7 jours.</p>`, token), token);
+  return json({ ok: true, message: 'Presque fini ! Ouvrez l\'e-mail que nous venons de vous envoyer et cliquez sur « Confirmer mon inscription ».' });
+}
+
+async function confirm(url, env) {
+  const t = url.searchParams.get('t') || '';
+  const r = await env.DB.prepare('UPDATE users SET confirmed = 1 WHERE token = ?').bind(t).run();
+  return page(r.meta.changes ? 'Inscription confirmée' : 'Lien invalide',
+    r.meta.changes ? '<p>C\'est confirmé ! Vous recevrez vos premières offres demain matin.</p>' : '<p>Ce lien n\'est plus valide. Il a peut-être déjà été utilisé, ou l\'inscription a été supprimée.</p>');
+}
+
+async function unsub(url, env, req) {
+  const t = url.searchParams.get('t') || '';
+  // GET : page de confirmation ; POST : suppression (évite les désinscriptions par les antivirus qui suivent les liens)
+  if (req.method === 'POST') {
+    const u = await env.DB.prepare('SELECT id FROM users WHERE token = ?').bind(t).first();
+    if (u) await env.DB.batch([env.DB.prepare('DELETE FROM sent WHERE user_id = ?').bind(u.id), env.DB.prepare('DELETE FROM users WHERE id = ?').bind(u.id)]);
+    return page('Désinscription effectuée', '<p>Vous ne recevrez plus d\'e-mails. Toutes vos données ont été supprimées.</p>');
+  }
+  return page('Se désinscrire', `<p>Vous ne recevrez plus d'offres et toutes vos données (e-mail, métier, empreinte du CV) seront supprimées.</p>
+    <form method="post"><button class="btn" type="submit">Me désinscrire et supprimer mes données</button></form>`);
+}
+
+// ---------- Envoi quotidien
+async function dailyRun(env) {
+  const today = new Date().toISOString().slice(0, 10);
+  // Nettoyage : inscriptions non confirmées depuis plus de 7 jours
+  await env.DB.prepare("DELETE FROM users WHERE confirmed = 0 AND created < datetime('now', '-7 days')").run();
+  const { results: users } = await env.DB.prepare('SELECT * FROM users WHERE confirmed = 1 AND (last_sent IS NULL OR last_sent < ?) ORDER BY id LIMIT ?').bind(today, USERS_PER_RUN).all();
+  if (!users.length) return;
+  const token = await ftToken(env);
+  for (const u of users) {
+    try {
+      await sendForUser(env, u, token, today);
+    } catch (e) {
+      console.error('user', u.id, e.message);
+    }
+    // Marqué traité même en cas d'erreur, pour ne pas bloquer la file ; réessai demain.
+    await env.DB.prepare('UPDATE users SET last_sent = ? WHERE id = ?').bind(today, u.id).run();
+  }
+}
+
+async function sendForUser(env, u, token, today) {
+  let offers = await searchOffers(token, u, 1);
+  if (offers.length < 10) offers = await searchOffers(token, u, 3);
+  if (!offers.length) return;
+  const { results: done } = await env.DB.prepare('SELECT offer_id FROM sent WHERE user_id = ?').bind(u.id).all();
+  const seen = new Set(done.map((d) => d.offer_id));
+  offers = offers.filter((o) => !seen.has(o.id)).slice(0, OFFERS_PER_USER);
+  if (!offers.length) return;
+  const vecs = await embed(env, offers.map((o) => `${o.intitule}\n${(o.description || '').slice(0, 1500)}`));
+  const cv = JSON.parse(u.vec);
+  const now = Date.now();
+  const scored = offers.map((o, i) => {
+    const ageDays = (now - Date.parse(o.dateCreation || o.dateActualisation || now)) / 864e5;
+    const recency = Math.max(0, 1 - ageDays / 7) * 0.05;   // léger bonus aux offres les plus récentes
+    return { o, s: cosine(cv, vecs[i]) + recency };
+  }).sort((a, b) => b.s - a.s).slice(0, 10);
+  await sendMail(env, u.email, `Vos ${scored.length} offres du jour – ${u.metier}`, digest(u, scored.map((x) => x.o)), u.token);
+  await env.DB.batch(scored.map((x) => env.DB.prepare('INSERT OR IGNORE INTO sent (user_id, offer_id, day) VALUES (?,?,?)').bind(u.id, x.o.id, today)));
+  // On ne garde que 60 jours d'historique d'offres envoyées
+  await env.DB.prepare("DELETE FROM sent WHERE user_id = ? AND day < date('now', '-60 days')").bind(u.id).run();
+}
+
+// ---------- France Travail
+async function ftToken(env) {
+  const r = await fetch('https://entreprise.francetravail.fr/connexion/oauth2/access_token?realm=%2Fpartenaire', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.FT_CLIENT_ID, client_secret: env.FT_CLIENT_SECRET, scope: 'api_offresdemploiv2 o2dsoffre' }),
+  });
+  if (!r.ok) throw new Error('France Travail token ' + r.status);
+  return (await r.json()).access_token;
+}
+
+async function searchOffers(token, u, days) {
+  const q = new URLSearchParams({ motsCles: u.metier.replace(/[^\p{L}\p{N} '-]/gu, ' ').trim().split(/\s+/).slice(0, 4).join(','), publieeDepuis: String(days), range: '0-149', sort: '1' });
+  if (u.dept) q.set('departement', u.dept);
+  if (u.contrat) q.set('typeContrat', u.contrat);
+  const r = await fetch('https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search?' + q, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } });
+  if (r.status === 204) return [];
+  if (!r.ok) throw new Error('France Travail search ' + r.status);
+  return (await r.json()).resultats || [];
+}
+
+// ---------- IA (embeddings)
+async function embed(env, texts) {
+  const out = [];
+  for (let i = 0; i < texts.length; i += 50) {
+    const res = await env.AI.run(EMB_MODEL, { text: texts.slice(i, i + 50) });
+    const data = res.data || res.response;
+    if (!Array.isArray(data)) throw new Error('Réponse IA inattendue');
+    out.push(...data);
+  }
+  return out;
+}
+function cosine(a, b) {
+  let d = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return d / (Math.sqrt(na * nb) || 1);
+}
+
+// ---------- E-mails (Brevo)
+async function sendMail(env, to, subject, html, token) {
+  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': env.BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { name: BRAND, email: env.SENDER_EMAIL },
+      to: [{ email: to }],
+      subject,
+      htmlContent: html,
+      headers: { 'List-Unsubscribe': `<${SITE}/unsub?t=${token}>` },
+    }),
+  });
+  if (!r.ok) throw new Error('Brevo ' + r.status + ' ' + (await r.text()).slice(0, 200));
+}
+
+function digest(u, offers) {
+  const items = offers.map((o) => {
+    const link = `https://candidat.francetravail.fr/offres/recherche/detail/${encodeURIComponent(o.id)}`;
+    const meta = [o.entreprise?.nom, o.lieuTravail?.libelle, o.typeContratLibelle || o.typeContrat, o.dateCreation ? new Date(o.dateCreation).toLocaleDateString('fr-FR') : ''].filter(Boolean).map(esc).join(' · ');
+    return `<tr><td style="padding:14px 0;border-bottom:1px solid #e5e7eb">
+      <a href="${link}" style="font-size:16px;font-weight:600;color:#1d4ed8;text-decoration:none">${esc(o.intitule || 'Offre')}</a>
+      <div style="color:#6b7280;font-size:13px;margin-top:4px">${meta}</div></td></tr>`;
+  }).join('');
+  return mailLayout(`<p>Bonjour,</p><p>Voici les offres publiées récemment qui ressemblent le plus à votre CV (<strong>${esc(u.metier)}</strong>${u.dept ? ', département ' + esc(u.dept) : ''}) :</p>
+    <table width="100%" cellspacing="0" cellpadding="0">${items}</table>
+    <p style="color:#6b7280;font-size:13px">Offres issues de France Travail. Le classement est automatique : vérifiez toujours le détail de l'offre avant de postuler.</p>`, u.token);
+}
+
+function mailLayout(body, token) {
+  return `<!DOCTYPE html><html><body style="margin:0;background:#f3f4f6;font-family:Arial,sans-serif;color:#111827">
+  <div style="max-width:600px;margin:0 auto;background:#fff;padding:24px">
+  <div style="font-weight:700;font-size:18px;margin-bottom:12px">${BRAND}</div>${body}
+  <p style="color:#9ca3af;font-size:12px;margin-top:28px">Vous recevez cet e-mail car vous vous êtes inscrit sur ${SITE.replace('https://', '')}.
+  <a href="${SITE}/unsub?t=${token}" style="color:#6b7280">Se désinscrire et supprimer mes données</a></p></div></body></html>`;
+}
+
+// ---------- Utilitaires
+function toDept(s) {
+  s = s.trim().toUpperCase().replace(/\s/g, '');
+  if (!s) return '';
+  if (/^(2A|2B)$/.test(s)) return s;
+  if (/^\d{5}$/.test(s)) {
+    if (s.startsWith('97')) return s.slice(0, 3);
+    if (s.startsWith('20')) return Number(s) < 20200 ? '2A' : '2B';
+    return s.slice(0, 2);
+  }
+  if (/^97[1-6]$/.test(s)) return s;
+  if (/^\d{1,2}$/.test(s) && Number(s) >= 1 && Number(s) <= 95 && Number(s) !== 20) return s.padStart(2, '0');
+  return null;
+}
+const clean = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const rand = () => [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+function page(title, body) {
+  return new Response(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title} – ${BRAND}</title><link rel="stylesheet" href="/style.css"></head>
+  <body><header class="top"><a href="/" class="logo">${BRAND}</a></header><main class="box"><h1>${title}</h1>${body}<p><a href="/">Retour à l'accueil</a></p></main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+export { toDept, cosine };
